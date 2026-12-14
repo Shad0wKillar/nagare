@@ -1,7 +1,6 @@
 package pk.nagare.app.data
 
 import android.content.Context
-import androidx.compose.runtime.Immutable
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
@@ -10,14 +9,18 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
-import pk.nagare.app.ui.theme.ThemeMode
 import pk.nagare.core.model.NumberGroupingStyle
 
 private val Context.nagarePrefsDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "nagare_ui_prefs",
 )
 
-@Immutable
+enum class ThemeMode {
+    DARK,
+    LIGHT,
+    SYSTEM,
+}
+
 data class UserPreferences(
     val themeMode: ThemeMode = ThemeMode.DARK,
     val privacyOnLaunch: Boolean = false,

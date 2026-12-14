@@ -29,6 +29,17 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".feature.capture.CaptureHubActivity"
+            android:exported="false"
+            android:parentActivityName=".MainActivity"
+            android:windowSoftInputMode="adjustResize" />
+
+        <activity
+            android:name=".feature.settings.SettingsActivity"
+            android:exported="false"
+            android:parentActivityName=".MainActivity" />
+
         <receiver
             android:name=".platform.sms.NagareSmsReceiver"
             android:exported="true"

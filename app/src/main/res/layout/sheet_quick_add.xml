@@ -1,0 +1,347 @@
+<?xml version="1.0" encoding="utf-8"?>
+<androidx.core.widget.NestedScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:fillViewport="true">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:paddingHorizontal="16dp"
+        android:paddingTop="12dp"
+        android:paddingBottom="24dp">
+
+        <!-- Type Selector -->
+        <com.google.android.material.button.MaterialButtonToggleGroup
+            android:id="@+id/toggleEntryType"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            app:checkedButton="@id/btnTypeOutflow"
+            app:selectionRequired="true"
+            app:singleSelection="true">
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnTypeOutflow"
+                style="@style/Widget.Nagare.ToggleButton"
+                android:layout_width="0dp"
+                android:layout_height="40dp"
+                android:layout_weight="1"
+                android:paddingHorizontal="4dp"
+                android:text="Outflow"
+                android:textSize="12sp" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnTypeInflow"
+                style="@style/Widget.Nagare.ToggleButton"
+                android:layout_width="0dp"
+                android:layout_height="40dp"
+                android:layout_weight="1"
+                android:paddingHorizontal="4dp"
+                android:text="Inflow"
+                android:textSize="12sp" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnTypeTransfer"
+                style="@style/Widget.Nagare.ToggleButton"
+                android:layout_width="0dp"
+                android:layout_height="40dp"
+                android:layout_weight="1"
+                android:paddingHorizontal="4dp"
+                android:text="Transfer"
+                android:textSize="12sp" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnTypeIou"
+                style="@style/Widget.Nagare.ToggleButton"
+                android:layout_width="0dp"
+                android:layout_height="40dp"
+                android:layout_weight="1"
+                android:paddingHorizontal="4dp"
+                android:text="IOU"
+                android:textSize="12sp" />
+        </com.google.android.material.button.MaterialButtonToggleGroup>
+
+        <!-- IOU Direction Row -->
+        <com.google.android.material.button.MaterialButtonToggleGroup
+            android:id="@+id/toggleIouDirection"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:visibility="gone"
+            app:checkedButton="@id/btnIouLent"
+            app:selectionRequired="true"
+            app:singleSelection="true">
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnIouLent"
+                style="@style/Widget.Nagare.ToggleButton"
+                android:layout_width="0dp"
+                android:layout_height="38dp"
+                android:layout_weight="1"
+                android:text="I Lent (Owed to me)"
+                android:textSize="12sp" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnIouBorrowed"
+                style="@style/Widget.Nagare.ToggleButton"
+                android:layout_width="0dp"
+                android:layout_height="38dp"
+                android:layout_weight="1"
+                android:text="I Borrowed (I owe)"
+                android:textSize="12sp" />
+        </com.google.android.material.button.MaterialButtonToggleGroup>
+
+        <!-- Amount Expression Display -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:gravity="end"
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/tvExprPreview"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:fontFeatureSettings="tnum"
+                android:textColor="@color/nagare_text_secondary"
+                android:textSize="14sp"
+                android:visibility="gone" />
+
+            <TextView
+                android:id="@+id/tvAmountDisplay"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:fontFamily="sans-serif-medium"
+                android:fontFeatureSettings="tnum"
+                android:gravity="end"
+                android:maxLines="1"
+                android:text="Rs. 0"
+                android:textColor="@color/nagare_outflow"
+                android:textSize="34sp"
+                app:autoSizeMaxTextSize="34sp"
+                app:autoSizeMinTextSize="22sp"
+                app:autoSizeTextType="uniform" />
+        </LinearLayout>
+
+        <!-- Primary Account Chips -->
+        <TextView
+            android:id="@+id/tvFromAccountLabel"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="ACCOUNT"
+            android:textColor="@color/nagare_text_secondary"
+            android:textSize="11sp"
+            android:textStyle="bold" />
+
+        <HorizontalScrollView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:scrollbars="none">
+
+            <com.google.android.material.chip.ChipGroup
+                android:id="@+id/chipGroupAccount"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                app:selectionRequired="true"
+                app:singleLine="true"
+                app:singleSelection="true" />
+        </HorizontalScrollView>
+
+        <!-- Destination Account Chips (Transfer only) -->
+        <LinearLayout
+            android:id="@+id/layoutToAccount"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:orientation="vertical"
+            android:visibility="gone">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="TO ACCOUNT"
+                android:textColor="@color/nagare_text_secondary"
+                android:textSize="11sp"
+                android:textStyle="bold" />
+
+            <HorizontalScrollView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:scrollbars="none">
+
+                <com.google.android.material.chip.ChipGroup
+                    android:id="@+id/chipGroupToAccount"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    app:selectionRequired="true"
+                    app:singleLine="true"
+                    app:singleSelection="true" />
+            </HorizontalScrollView>
+        </LinearLayout>
+
+        <!-- Category Chips (Outflow / Inflow) -->
+        <LinearLayout
+            android:id="@+id/layoutCategory"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:orientation="vertical">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="CATEGORY"
+                android:textColor="@color/nagare_text_secondary"
+                android:textSize="11sp"
+                android:textStyle="bold" />
+
+            <HorizontalScrollView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:scrollbars="none">
+
+                <com.google.android.material.chip.ChipGroup
+                    android:id="@+id/chipGroupCategory"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    app:singleLine="true"
+                    app:singleSelection="true" />
+            </HorizontalScrollView>
+        </LinearLayout>
+
+        <!-- Person Selector (IOU only) -->
+        <LinearLayout
+            android:id="@+id/layoutPerson"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:orientation="vertical"
+            android:visibility="gone">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="PERSON"
+                android:textColor="@color/nagare_text_secondary"
+                android:textSize="11sp"
+                android:textStyle="bold" />
+
+            <HorizontalScrollView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:scrollbars="none">
+
+                <com.google.android.material.chip.ChipGroup
+                    android:id="@+id/chipGroupPerson"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    app:singleLine="true"
+                    app:singleSelection="true" />
+            </HorizontalScrollView>
+
+            <com.google.android.material.textfield.TextInputLayout
+                android:id="@+id/tilNewPerson"
+                style="@style/Widget.Material3.TextInputLayout.OutlinedBox.Dense"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:hint="Or type new person name">
+
+                <com.google.android.material.textfield.TextInputEditText
+                    android:id="@+id/etNewPerson"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:inputType="textPersonName|textCapWords"
+                    android:singleLine="true" />
+            </com.google.android.material.textfield.TextInputLayout>
+        </LinearLayout>
+
+        <!-- Note & Fee Inline Row -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:orientation="horizontal">
+
+            <com.google.android.material.textfield.TextInputLayout
+                style="@style/Widget.Material3.TextInputLayout.OutlinedBox.Dense"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1.5"
+                android:hint="Note (optional)">
+
+                <com.google.android.material.textfield.TextInputEditText
+                    android:id="@+id/etQuickNote"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:inputType="textCapSentences"
+                    android:singleLine="true" />
+            </com.google.android.material.textfield.TextInputLayout>
+
+            <com.google.android.material.textfield.TextInputLayout
+                style="@style/Widget.Material3.TextInputLayout.OutlinedBox.Dense"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:layout_weight="0.9"
+                android:hint="Fee (Rs)">
+
+                <com.google.android.material.textfield.TextInputEditText
+                    android:id="@+id/etQuickFee"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:fontFeatureSettings="tnum"
+                    android:inputType="numberDecimal"
+                    android:singleLine="true" />
+            </com.google.android.material.textfield.TextInputLayout>
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/tvQuickError"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:textColor="@color/nagare_outflow"
+            android:textSize="12sp"
+            android:visibility="gone" />
+
+        <!-- Fast 4x4 Native Keypad Grid -->
+        <GridLayout
+            android:id="@+id/gridKeypad"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:columnCount="4"
+            android:rowCount="4"
+            android:useDefaultMargins="true">
+
+            <com.google.android.material.button.MaterialButton android:id="@+id/key7" style="@style/Widget.Nagare.KeypadButton" android:layout_width="0dp" android:layout_height="48dp" android:layout_columnWeight="1" android:text="7" />
+            <com.google.android.material.button.MaterialButton android:id="@+id/key8" style="@style/Widget.Nagare.KeypadButton" android:layout_width="0dp" android:layout_height="48dp" android:layout_columnWeight="1" android:text="8" />
+            <com.google.android.material.button.MaterialButton android:id="@+id/key9" style="@style/Widget.Nagare.KeypadButton" android:layout_width="0dp" android:layout_height="48dp" android:layout_columnWeight="1" android:text="9" />
+            <com.google.android.material.button.MaterialButton android:id="@+id/keyBack" style="@style/Widget.Nagare.KeypadButton" android:layout_width="0dp" android:layout_height="48dp" android:layout_columnWeight="1" android:text="⌫" android:textColor="@color/nagare_outflow" />
+
+            <com.google.android.material.button.MaterialButton android:id="@+id/key4" style="@style/Widget.Nagare.KeypadButton" android:layout_width="0dp" android:layout_height="48dp" android:layout_columnWeight="1" android:text="4" />
+            <com.google.android.material.button.MaterialButton android:id="@+id/key5" style="@style/Widget.Nagare.KeypadButton" android:layout_width="0dp" android:layout_height="48dp" android:layout_columnWeight="1" android:text="5" />
+            <com.google.android.material.button.MaterialButton android:id="@+id/key6" style="@style/Widget.Nagare.KeypadButton" android:layout_width="0dp" android:layout_height="48dp" android:layout_columnWeight="1" android:text="6" />
+            <com.google.android.material.button.MaterialButton android:id="@+id/keyPlus" style="@style/Widget.Nagare.KeypadButton" android:layout_width="0dp" android:layout_height="48dp" android:layout_columnWeight="1" android:text="+" android:textColor="@color/nagare_primary" />
+
+            <com.google.android.material.button.MaterialButton android:id="@+id/key1" style="@style/Widget.Nagare.KeypadButton" android:layout_width="0dp" android:layout_height="48dp" android:layout_columnWeight="1" android:text="1" />
+            <com.google.android.material.button.MaterialButton android:id="@+id/key2" style="@style/Widget.Nagare.KeypadButton" android:layout_width="0dp" android:layout_height="48dp" android:layout_columnWeight="1" android:text="2" />
+            <com.google.android.material.button.MaterialButton android:id="@+id/key3" style="@style/Widget.Nagare.KeypadButton" android:layout_width="0dp" android:layout_height="48dp" android:layout_columnWeight="1" android:text="3" />
+            <com.google.android.material.button.MaterialButton android:id="@+id/keyMinus" style="@style/Widget.Nagare.KeypadButton" android:layout_width="0dp" android:layout_height="48dp" android:layout_columnWeight="1" android:text="−" android:textColor="@color/nagare_primary" />
+
+            <com.google.android.material.button.MaterialButton android:id="@+id/keyDot" style="@style/Widget.Nagare.KeypadButton" android:layout_width="0dp" android:layout_height="48dp" android:layout_columnWeight="1" android:text="." />
+            <com.google.android.material.button.MaterialButton android:id="@+id/key0" style="@style/Widget.Nagare.KeypadButton" android:layout_width="0dp" android:layout_height="48dp" android:layout_columnWeight="1" android:text="0" />
+            <com.google.android.material.button.MaterialButton android:id="@+id/keyMul" style="@style/Widget.Nagare.KeypadButton" android:layout_width="0dp" android:layout_height="48dp" android:layout_columnWeight="1" android:text="00" />
+            <com.google.android.material.button.MaterialButton android:id="@+id/keySave" android:layout_width="0dp" android:layout_height="48dp" android:layout_columnWeight="1" android:insetTop="0dp" android:insetBottom="0dp" android:text="Save" android:textColor="@color/nagare_on_primary" android:textSize="15sp" android:textStyle="bold" app:backgroundTint="@color/nagare_primary" app:cornerRadius="14dp" />
+        </GridLayout>
+    </LinearLayout>
+</androidx.core.widget.NestedScrollView>

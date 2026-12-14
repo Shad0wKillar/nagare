@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Liquid Obsidian Dark Palette -->
+    <color name="nagare_bg">#0B0F14</color>
+    <color name="nagare_surface">#121821</color>
+    <color name="nagare_surface_elevated">#1A222E</color>
+    <color name="nagare_surface_nav">#0F141C</color>
+    <color name="nagare_border">#232E3D</color>
+
+    <color name="nagare_primary">#38BDF8</color>
+    <color name="nagare_on_primary">#06141F</color>
+    <color name="nagare_primary_container">#0F2F45</color>
+    <color name="nagare_on_primary_container">#BAE6FD</color>
+
+    <color name="nagare_text_primary">#F1F5F9</color>
+    <color name="nagare_text_secondary">#94A3B8</color>
+    <color name="nagare_text_muted">#64748B</color>
+
+    <!-- Semantic Money Tokens -->
+    <color name="nagare_inflow">#34D399</color>
+    <color name="nagare_inflow_container">#0B2B22</color>
+    <color name="nagare_outflow">#FB7185</color>
+    <color name="nagare_outflow_container">#2F1119</color>
+    <color name="nagare_transfer">#818CF8</color>
+    <color name="nagare_transfer_container">#1A1E3B</color>
+    <color name="nagare_attention">#FBBF24</color>
+    <color name="nagare_attention_container">#2E230B</color>
+    <color name="nagare_on_attention">#0B0F14</color>
+
+    <color name="nagare_snackbar_bg">#1E293B</color>
+    <color name="nagare_snackbar_text">#F1F5F9</color>
+</resources>

@@ -1,3 +1,26 @@
-# Keep Kotlinx Serialization & Room models
--keepattributes *Annotation*, InnerClasses
+# Keep Kotlinx Serialization DTOs & companion serializers for R8 Release builds
+-keepattributes *Annotation*, InnerClasses, Signature
 -dontnote kotlinx.serialization.AnnotationsKt
+
+-keep,includedescriptorclasses class pk.nagare.app.feature.settings.**$$serializer { *; }
+-keepclassmembers class pk.nagare.app.feature.settings.** {
+    *** Companion;
+}
+-keepclasseswithmembers class pk.nagare.app.feature.settings.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}
+
+-keep,includedescriptorclasses class pk.nagare.app.platform.capture.**$$serializer { *; }
+-keepclassmembers class pk.nagare.app.platform.capture.** {
+    *** Companion;
+}
+-keep,includedescriptorclasses class pk.nagare.core.database.**$$serializer { *; }
+-keepclassmembers class pk.nagare.core.database.** {
+    *** Companion;
+}
+
+# Keep Room database & WorkManager workers
+-keep class * extends androidx.room.RoomDatabase
+-keep class pk.nagare.app.platform.sms.CaptureProcessingWorker { *; }
+-keep class pk.nagare.app.platform.sms.NagareSmsReceiver { *; }
+-keep class pk.nagare.app.platform.notification.NagareNotificationListenerService { *; }

@@ -1,0 +1,630 @@
+package pk.nagare.app.bridge
+
+import android.content.Context
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import androidx.lifecycle.LiveData
+import androidx.lifecycle.asLiveData
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import pk.nagare.app.app.AppContainer
+import pk.nagare.app.data.ThemeMode
+import pk.nagare.app.data.UserPreferences
+import pk.nagare.app.feature.ledger.CsvExporter
+import pk.nagare.app.feature.settings.BackupManager
+import pk.nagare.app.feature.settings.BackupPreview
+import pk.nagare.app.feature.settings.NagareBackupSnapshot
+import pk.nagare.app.platform.capture.CaptureOutcome
+import pk.nagare.app.platform.sms.BackfillScanSummary
+import pk.nagare.app.platform.sms.SmsInboxBackfillScanner
+import pk.nagare.core.database.dao.AccountLedgerEntryRow
+import pk.nagare.core.database.dao.AccountWithBalanceRow
+import pk.nagare.core.database.dao.CategoryTotalRow
+import pk.nagare.core.database.dao.FlowBucketRow
+import pk.nagare.core.database.dao.MerchantTotalRow
+import pk.nagare.core.database.dao.OpenIouRow
+import pk.nagare.core.database.dao.PeriodFlowTotalsRow
+import pk.nagare.core.database.dao.PersonBalanceRow
+import pk.nagare.core.database.dao.PersonPeriodSummaryRow
+import pk.nagare.core.database.dao.TransactionSummaryRow
+import pk.nagare.core.database.entity.CategoryEntity
+import pk.nagare.core.database.entity.PersonEntity
+import pk.nagare.core.database.entity.SmsRuleEntity
+import pk.nagare.core.model.AccountKind
+import pk.nagare.core.model.BookClass
+import pk.nagare.core.model.CaptureSource
+import pk.nagare.core.model.FeeTreatment
+import pk.nagare.core.model.NumberGroupingStyle
+import pk.nagare.core.model.TransactionSource
+import pk.nagare.core.model.TransactionType
+import pk.nagare.core.model.UlidGenerator
+import pk.nagare.core.sms.CustomRuleSpec
+import pk.nagare.core.sms.PakistaniSmsParser
+import pk.nagare.core.sms.ProviderCode
+import pk.nagare.core.sms.RawSmsInput
+import pk.nagare.core.sms.SmsParseResult
+
+/**
+ * Clean, zero-Compose Java interop facade bridging our tested double-entry Room ledger
+ * and Pakistani SMS engine directly to native Java Android Views via LiveData & callbacks.
+ */
+class NagareBridge(private val container: AppContainer) {
+
+    fun interface ResultCallback<T> {
+        fun onResult(value: T)
+    }
+
+    fun interface ErrorCallback {
+        fun onError(message: String)
+    }
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val repo get() = container.ledgerRepository
+    private val db get() = container.database
+    private val scope get() = container.appScope
+
+    private fun <T> runAsync(
+        block: suspend () -> T,
+        onSuccess: ResultCallback<T>?,
+        onError: ErrorCallback?,
+    ) {
+        scope.launch(Dispatchers.IO) {
+            try {
+                val res = block()
+                if (onSuccess != null) {
+                    mainHandler.post { onSuccess.onResult(res) }
+                }
+            } catch (t: Throwable) {
+                val msg = t.message?.takeIf { it.isNotBlank() } ?: t::class.java.simpleName
+                if (onError != null) {
+                    mainHandler.post { onError.onError(msg) }
+                }
+            }
+        }
+    }
+
+    // ==================== REACTIVE LIVEDATA OBSERVERS ====================
+
+    fun observePreferences(): LiveData<UserPreferences> =
+        container.userPreferencesRepository.preferences.asLiveData()
+
+    fun loadInitialPreferences(onSuccess: ResultCallback<UserPreferences>) {
+        runAsync({ container.userPreferencesRepository.preferences.first() }, onSuccess, null)
+    }
+
+    fun observeTotalLiquidPaisa(): LiveData<Long> =
+        repo.observeTotalLiquidPaisa().asLiveData()
+
+    fun observeAccountsWithBalances(): LiveData<List<AccountWithBalanceRow>> =
+        repo.observeAccountsWithBalances().asLiveData()
+
+    fun observeActiveCategories(): LiveData<List<CategoryEntity>> =
+        repo.observeActiveCategories().asLiveData()
+
+    fun observeActivePeople(): LiveData<List<PersonEntity>> =
+        repo.observeActivePeople().asLiveData()
+
+    fun observePeopleBalances(): LiveData<List<PersonBalanceRow>> =
+        repo.observePeopleBalances().asLiveData()
+
+    fun observeOpenIousWithRemaining(personId: String): LiveData<List<OpenIouRow>> =
+        repo.observeOpenIousWithRemaining(personId).asLiveData()
+
+    fun observeNeedsNoteCount(): LiveData<Int> =
+        repo.observeNeedsNoteCount().asLiveData()
+
+    fun observeLatestNeedsNoteTransaction(): LiveData<TransactionSummaryRow?> =
+        repo.observeLatestNeedsNoteTransaction().asLiveData()
+
+    fun observePeriodFlowTotals(
+        startEpochMs: Long,
+        endExclusiveEpochMs: Long,
+        accountId: String?,
+    ): LiveData<PeriodFlowTotalsRow> =
+        repo.observePeriodFlowTotals(startEpochMs, endExclusiveEpochMs, accountId).asLiveData()
+
+    fun observeDailyFlowBuckets(
+        startEpochMs: Long,
+        endExclusiveEpochMs: Long,
+        accountId: String?,
+    ): LiveData<List<FlowBucketRow>> =
+        repo.observeDailyFlowBuckets(startEpochMs, endExclusiveEpochMs, accountId).asLiveData()
+
+    fun observeMonthlyFlowBuckets(
+        startEpochMs: Long,
+        endExclusiveEpochMs: Long,
+        accountId: String?,
+    ): LiveData<List<FlowBucketRow>> =
+        repo.observeMonthlyFlowBuckets(startEpochMs, endExclusiveEpochMs, accountId).asLiveData()
+
+    fun observeCategoryBreakdown(
+        bookClass: BookClass,
+        startEpochMs: Long,
+        endExclusiveEpochMs: Long,
+        accountId: String?,
+    ): LiveData<List<CategoryTotalRow>> =
+        repo.observeCategoryBreakdown(bookClass, startEpochMs, endExclusiveEpochMs, accountId).asLiveData()
+
+    fun observeTopMerchants(
+        startEpochMs: Long,
+        endExclusiveEpochMs: Long,
+        accountId: String?,
+        limit: Int,
+    ): LiveData<List<MerchantTotalRow>> =
+        repo.observeTopMerchants(startEpochMs, endExclusiveEpochMs, accountId, limit).asLiveData()
+
+    fun observeTopPeople(
+        startEpochMs: Long,
+        endExclusiveEpochMs: Long,
+        accountId: String?,
+        limit: Int,
+    ): LiveData<List<PersonPeriodSummaryRow>> =
+        repo.observeTopPeople(startEpochMs, endExclusiveEpochMs, accountId, limit).asLiveData()
+
+    fun observeTransactions(
+        accountId: String?,
+        type: String?,
+        categoryId: String?,
+        personId: String?,
+        needsNoteOnly: Boolean,
+        startEpochMs: Long?,
+        endExclusiveEpochMs: Long?,
+        searchQuery: String?,
+        limit: Int,
+    ): LiveData<List<TransactionSummaryRow>> =
+        repo.observeTransactions(
+            accountId = accountId,
+            type = type,
+            categoryId = categoryId,
+            personId = personId,
+            needsNoteOnly = needsNoteOnly,
+            includeAdjustments = false,
+            startEpochMs = startEpochMs,
+            endExclusiveEpochMs = endExclusiveEpochMs,
+            searchQuery = searchQuery,
+            limit = limit,
+        ).asLiveData()
+
+    fun observeAccountBalanceBefore(ledgerAccountId: String, beforeEpochMs: Long): LiveData<Long> =
+        repo.observeAccountBalanceBefore(ledgerAccountId, beforeEpochMs).asLiveData()
+
+    fun observeAccountLedgerEntries(
+        ledgerAccountId: String,
+        startEpochMs: Long?,
+        endExclusiveEpochMs: Long?,
+    ): LiveData<List<AccountLedgerEntryRow>> =
+        repo.observeAccountLedgerEntries(ledgerAccountId, startEpochMs, endExclusiveEpochMs).asLiveData()
+
+    fun observeSmsRules(): LiveData<List<SmsRuleEntity>> =
+        db.captureDao().observeSmsRules().asLiveData()
+
+    fun observeSyncOutboxCount(): LiveData<Int> =
+        db.syncOutboxDao().observePendingCount().asLiveData()
+
+    // ==================== PREFERENCES MUTATIONS ====================
+
+    fun setThemeMode(mode: ThemeMode) {
+        runAsync({ container.userPreferencesRepository.setThemeMode(mode) }, null, null)
+    }
+
+    fun setPrivacyOnLaunch(enabled: Boolean) {
+        runAsync({ container.userPreferencesRepository.setPrivacyOnLaunch(enabled) }, null, null)
+    }
+
+    fun setGroupingStyle(style: NumberGroupingStyle) {
+        runAsync({ container.userPreferencesRepository.setGroupingStyle(style) }, null, null)
+    }
+
+    fun setShowZeroDecimalsOnSummary(show: Boolean) {
+        runAsync({ container.userPreferencesRepository.setShowZeroDecimalsOnSummary(show) }, null, null)
+    }
+
+    // ==================== LEDGER COMMANDS ====================
+
+    fun recordOutflow(
+        accountId: String,
+        amountPaisa: Long,
+        feePaisa: Long,
+        categoryId: String?,
+        note: String?,
+        commandId: String,
+        onSuccess: ResultCallback<String>,
+        onError: ErrorCallback,
+    ) {
+        runAsync(
+            {
+                repo.recordOutflow(
+                    accountId = accountId,
+                    amountPaisa = amountPaisa,
+                    feePaisa = feePaisa,
+                    categoryId = categoryId,
+                    note = note,
+                    source = TransactionSource.MANUAL,
+                    commandId = commandId,
+                )
+            },
+            onSuccess,
+            onError,
+        )
+    }
+
+    fun recordInflow(
+        accountId: String,
+        amountPaisa: Long,
+        feePaisa: Long,
+        categoryId: String?,
+        note: String?,
+        commandId: String,
+        onSuccess: ResultCallback<String>,
+        onError: ErrorCallback,
+    ) {
+        runAsync(
+            {
+                repo.recordInflow(
+                    accountId = accountId,
+                    amountPaisa = amountPaisa,
+                    feePaisa = feePaisa,
+                    feeTreatment = if (feePaisa > 0L) FeeTreatment.WITHHELD_FROM_DESTINATION else FeeTreatment.NONE,
+                    categoryId = categoryId,
+                    note = note,
+                    source = TransactionSource.MANUAL,
+                    commandId = commandId,
+                )
+            },
+            onSuccess,
+            onError,
+        )
+    }
+
+    fun recordTransfer(
+        fromAccountId: String,
+        toAccountId: String,
+        amountPaisa: Long,
+        feePaisa: Long,
+        note: String?,
+        commandId: String,
+        onSuccess: ResultCallback<String>,
+        onError: ErrorCallback,
+    ) {
+        runAsync(
+            {
+                repo.recordTransfer(
+                    fromAccountId = fromAccountId,
+                    toAccountId = toAccountId,
+                    amountPaisa = amountPaisa,
+                    feePaisa = feePaisa,
+                    note = note,
+                    source = TransactionSource.MANUAL,
+                    commandId = commandId,
+                )
+            },
+            onSuccess,
+            onError,
+        )
+    }
+
+    fun recordIou(
+        accountId: String,
+        existingPersonId: String?,
+        newPersonName: String?,
+        lentByMe: Boolean,
+        amountPaisa: Long,
+        feePaisa: Long,
+        note: String?,
+        commandId: String,
+        onSuccess: ResultCallback<String>,
+        onError: ErrorCallback,
+    ) {
+        runAsync(
+            {
+                val personId = existingPersonId ?: repo.getOrCreatePerson(newPersonName!!.trim())
+                repo.recordIou(
+                    accountId = accountId,
+                    personId = personId,
+                    theyOweMe = lentByMe,
+                    amountPaisa = amountPaisa,
+                    feePaisa = if (lentByMe) feePaisa else 0L,
+                    note = note,
+                    source = TransactionSource.MANUAL,
+                    commandId = commandId,
+                )
+            },
+            onSuccess,
+            onError,
+        )
+    }
+
+    fun recordIouSettlement(
+        accountId: String,
+        personId: String,
+        receivingRepayment: Boolean,
+        amountPaisa: Long,
+        feePaisa: Long,
+        note: String?,
+        commandId: String,
+        onSuccess: ResultCallback<String>,
+        onError: ErrorCallback,
+    ) {
+        runAsync(
+            {
+                repo.recordIouSettlement(
+                    accountId = accountId,
+                    personId = personId,
+                    receivingRepayment = receivingRepayment,
+                    amountPaisa = amountPaisa,
+                    feePaisa = if (receivingRepayment) 0L else feePaisa,
+                    note = note,
+                    commandId = commandId,
+                )
+            },
+            onSuccess,
+            onError,
+        )
+    }
+
+    fun updateTransactionNote(
+        transactionId: String,
+        note: String?,
+        categoryId: String?,
+        updateCategory: Boolean,
+        clearNeedsNote: Boolean,
+        onSuccess: ResultCallback<Unit>,
+        onError: ErrorCallback,
+    ) {
+        runAsync(
+            {
+                repo.updateTransactionNote(
+                    transactionId = transactionId,
+                    note = note,
+                    categoryId = categoryId,
+                    updateCategory = updateCategory,
+                    clearNeedsNote = clearNeedsNote,
+                )
+            },
+            onSuccess,
+            onError,
+        )
+    }
+
+    fun softDeleteTransaction(
+        transactionId: String,
+        onSuccess: ResultCallback<Unit>,
+        onError: ErrorCallback,
+    ) {
+        runAsync({ repo.softDeleteTransaction(transactionId) }, onSuccess, onError)
+    }
+
+    fun restoreTransaction(
+        transactionId: String,
+        onSuccess: ResultCallback<Unit>,
+        onError: ErrorCallback,
+    ) {
+        runAsync({ repo.restoreTransaction(transactionId) }, onSuccess, onError)
+    }
+
+    fun createAccount(
+        name: String,
+        kind: AccountKind,
+        openingBalancePaisa: Long,
+        institutionCode: String?,
+        maskedIdentifier: String?,
+        colorToken: String,
+        onSuccess: ResultCallback<String>,
+        onError: ErrorCallback,
+    ) {
+        runAsync(
+            {
+                repo.createAccount(
+                    name = name,
+                    kind = kind,
+                    openingBalancePaisa = openingBalancePaisa,
+                    institutionCode = institutionCode,
+                    maskedIdentifier = maskedIdentifier,
+                    colorToken = colorToken,
+                )
+            },
+            onSuccess,
+            onError,
+        )
+    }
+
+    fun renameAndReconcileAccount(
+        accountId: String,
+        newName: String,
+        maskedIdentifier: String?,
+        targetBalancePaisa: Long?,
+        onSuccess: ResultCallback<Unit>,
+        onError: ErrorCallback,
+    ) {
+        runAsync(
+            {
+                repo.updateAccount(
+                    accountId = accountId,
+                    name = newName,
+                    maskedIdentifier = maskedIdentifier,
+                )
+                if (targetBalancePaisa != null) {
+                    repo.reconcileAccountBalance(accountId, targetBalancePaisa, note = "Balance reconciliation")
+                }
+            },
+            onSuccess,
+            onError,
+        )
+    }
+
+    fun setAccountArchived(
+        accountId: String,
+        archived: Boolean,
+        onSuccess: ResultCallback<Unit>,
+        onError: ErrorCallback,
+    ) {
+        runAsync({ repo.setAccountArchived(accountId, archived) }, onSuccess, onError)
+    }
+
+    fun findOrCreatePerson(
+        displayName: String,
+        phone: String?,
+        onSuccess: ResultCallback<String>,
+        onError: ErrorCallback,
+    ) {
+        runAsync({ repo.getOrCreatePerson(displayName, phone) }, onSuccess, onError)
+    }
+
+    // ==================== CAPTURE, SIMULATOR, RULES & BACKFILL ====================
+
+    fun parseSimulatorSync(
+        sender: String,
+        body: String,
+        rules: List<SmsRuleEntity>,
+    ): SmsParseResult {
+        val specs = rules.filter { it.enabled }.mapNotNull { r ->
+            val t = runCatching { TransactionType.valueOf(r.transactionType) }.getOrNull() ?: return@mapNotNull null
+            CustomRuleSpec(r.id, r.name, r.providerCode, r.senderPattern, r.bodyRegex, t, r.defaultAccountId, r.defaultCategoryId, r.defaultNote)
+        }
+        return PakistaniSmsParser.parse(
+            RawSmsInput(sender, body, System.currentTimeMillis(), CaptureSource.SIMULATOR),
+            specs,
+        )
+    }
+
+    fun ingestSimulator(
+        sender: String,
+        body: String,
+        onSuccess: ResultCallback<CaptureOutcome>,
+        onError: ErrorCallback,
+    ) {
+        runAsync(
+            {
+                container.captureIngestionService.ingestNow(
+                    RawSmsInput(sender, body, System.currentTimeMillis(), CaptureSource.SIMULATOR),
+                    allowDuplicateHash = true,
+                )
+            },
+            onSuccess,
+            onError,
+        )
+    }
+
+    fun scanBackfillDryRun(
+        context: Context,
+        daysBack: Int,
+        onSuccess: ResultCallback<BackfillScanSummary>,
+        onError: ErrorCallback,
+    ) {
+        runAsync(
+            {
+                val specs = container.captureIngestionService.loadCustomRuleSpecs()
+                SmsInboxBackfillScanner.scanDryRun(context, db, daysBack, specs)
+            },
+            onSuccess,
+            onError,
+        )
+    }
+
+    fun importBackfillSummary(
+        summary: BackfillScanSummary,
+        onSuccess: ResultCallback<Int>,
+        onError: ErrorCallback,
+    ) {
+        runAsync(
+            {
+                var imported = 0
+                for (cand in summary.newCandidates) {
+                    val res = container.captureIngestionService.ingestNow(cand.input)
+                    if (res is CaptureOutcome.Imported) imported++
+                }
+                imported
+            },
+            onSuccess,
+            onError,
+        )
+    }
+
+    fun saveCustomSmsRule(
+        name: String,
+        senderPattern: String,
+        bodyRegex: String,
+        type: TransactionType,
+        onSuccess: ResultCallback<Unit>,
+        onError: ErrorCallback,
+    ) {
+        runAsync(
+            {
+                val now = System.currentTimeMillis()
+                db.captureDao().upsertSmsRule(
+                    SmsRuleEntity(
+                        id = UlidGenerator().nextId(),
+                        name = name,
+                        providerCode = ProviderCode.GENERIC_BANK.name,
+                        enabled = true,
+                        priority = 10,
+                        senderPattern = senderPattern,
+                        bodyRegex = bodyRegex,
+                        transactionType = type.name,
+                        createdAtEpochMs = now,
+                        updatedAtEpochMs = now,
+                    ),
+                )
+            },
+            onSuccess,
+            onError,
+        )
+    }
+
+    fun deleteCustomSmsRule(
+        ruleId: String,
+        onSuccess: ResultCallback<Unit>,
+        onError: ErrorCallback,
+    ) {
+        runAsync({ db.captureDao().deleteSmsRule(ruleId) }, onSuccess, onError)
+    }
+
+    // ==================== EXPORT & BACKUP ====================
+
+    fun exportCsvAndShare(
+        context: Context,
+        rows: List<TransactionSummaryRow>,
+        runningBalances: Map<String, Long>,
+        onSuccess: ResultCallback<Int>,
+        onError: ErrorCallback,
+    ) {
+        runAsync(
+            { CsvExporter.exportAndShare(context, rows, runningBalances).getOrThrow() },
+            onSuccess,
+            onError,
+        )
+    }
+
+    fun exportBackupJson(
+        context: Context,
+        onSuccess: ResultCallback<Int>,
+        onError: ErrorCallback,
+    ) {
+        runAsync({ BackupManager.exportAndShare(context, db) }, onSuccess, onError)
+    }
+
+    fun parseBackupJson(
+        context: Context,
+        uri: Uri,
+        onSuccess: ResultCallback<BackupPreview>,
+        onError: ErrorCallback,
+    ) {
+        runAsync({ BackupManager.parseAndValidateBackup(context, uri) }, onSuccess, onError)
+    }
+
+    fun restoreBackupJson(
+        context: Context,
+        snapshot: NagareBackupSnapshot,
+        onSuccess: ResultCallback<Unit>,
+        onError: ErrorCallback,
+    ) {
+        runAsync({ BackupManager.restoreAtomic(context, db, snapshot) }, onSuccess, onError)
+    }
+
+    companion object {
+        @JvmStatic
+        fun nextUlid(): String = UlidGenerator().nextId()
+    }
+}
