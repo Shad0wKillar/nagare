@@ -908,3 +908,96 @@ interface VoiceJobDao {
     @Query("SELECT COUNT(*) FROM pending_voice_jobs WHERE state IN ('READY', 'TRANSCRIBING', 'INTERPRETING')")
     fun observeQueuedCount(): Flow<Int>
 }
+
+@Dao
+interface BackupDao {
+    @Query("SELECT * FROM ledger_accounts")
+    suspend fun getAllLedgerAccounts(): List<LedgerAccountEntity>
+
+    @Query("SELECT * FROM accounts")
+    suspend fun getAllAccounts(): List<AccountEntity>
+
+    @Query("SELECT * FROM categories")
+    suspend fun getAllCategories(): List<CategoryEntity>
+
+    @Query("SELECT * FROM people")
+    suspend fun getAllPeople(): List<PersonEntity>
+
+    @Query("SELECT * FROM transactions")
+    suspend fun getAllTransactions(): List<TransactionEntity>
+
+    @Query("SELECT * FROM postings")
+    suspend fun getAllPostings(): List<PostingEntity>
+
+    @Query("SELECT * FROM iou_allocations")
+    suspend fun getAllIouAllocations(): List<IouAllocationEntity>
+
+    @Query("SELECT * FROM sms_rules")
+    suspend fun getAllSmsRules(): List<SmsRuleEntity>
+
+    @Query("UPDATE transactions SET ledgerState = 'DRAFT'")
+    suspend fun demoteAllTransactionsToDraft()
+
+    @Query("DELETE FROM iou_allocations")
+    suspend fun clearIouAllocations()
+
+    @Query("DELETE FROM captured_event_transaction_links")
+    suspend fun clearCapturedEventLinks()
+
+    @Query("DELETE FROM transaction_revisions")
+    suspend fun clearTransactionRevisions()
+
+    @Query("DELETE FROM postings")
+    suspend fun clearPostings()
+
+    @Query("DELETE FROM transactions")
+    suspend fun clearTransactions()
+
+    @Query("DELETE FROM account_balance_observations")
+    suspend fun clearBalanceObservations()
+
+    @Query("DELETE FROM accounts")
+    suspend fun clearAccounts()
+
+    @Query("DELETE FROM people")
+    suspend fun clearPeople()
+
+    @Query("DELETE FROM categories")
+    suspend fun clearCategories()
+
+    @Query("DELETE FROM ledger_accounts")
+    suspend fun clearLedgerAccounts()
+
+    @Query("DELETE FROM sms_rules")
+    suspend fun clearSmsRules()
+
+    @Query("DELETE FROM sync_outbox")
+    suspend fun clearSyncOutbox()
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertLedgerAccounts(entities: List<LedgerAccountEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertCategories(entities: List<CategoryEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertPeople(entities: List<PersonEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertAccounts(entities: List<AccountEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertSmsRules(entities: List<SmsRuleEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertTransactions(entities: List<TransactionEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertPostings(entities: List<PostingEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertIouAllocations(entities: List<IouAllocationEntity>)
+
+    @Query("UPDATE transactions SET ledgerState = 'POSTED' WHERE id = :id")
+    suspend fun markTransactionPosted(id: String)
+}

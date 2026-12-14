@@ -1,5 +1,7 @@
 package pk.nagare.app.feature.settings
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -10,17 +12,23 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.CloudSync
+import androidx.compose.material.icons.outlined.FileDownload
+import androidx.compose.material.icons.outlined.FileUpload
 import androidx.compose.material.icons.outlined.MicNone
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -33,12 +41,18 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.launch
+import pk.nagare.app.app.AppContainer
 import pk.nagare.app.data.UserPreferences
 import pk.nagare.app.ui.components.NagareCard
 import pk.nagare.app.ui.components.NagareSectionHeader
@@ -61,16 +75,42 @@ private val GroupingOptions = listOf(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
+    container: AppContainer,
     prefs: UserPreferences,
     onSetThemeMode: (ThemeMode) -> Unit,
     onSetPrivacyOnLaunch: (Boolean) -> Unit,
     onSetGroupingStyle: (NumberGroupingStyle) -> Unit,
     onSetShowZeroDecimals: (Boolean) -> Unit,
+    onShowMessage: (String) -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var roadmapDialogTopic by rememberSaveable { mutableStateOf<String?>(null) }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val semantic = NagareThemeTokens.semantic
+
+    var roadmapDialogTopic by rememberSaveable { mutableStateOf<String?>(null) }
+    var isBackingUp by remember { mutableStateOf(false) }
+    var isRestoring by remember { mutableStateOf(false) }
+    var pendingRestorePreview by remember { mutableStateOf<BackupPreview?>(null) }
+
+    val outboxCount by remember { container.database.syncOutboxDao().observePendingCount() }
+        .collectAsStateWithLifecycle(initialValue = 0)
+
+    val restoreFileLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            runCatching {
+                BackupManager.parseAndValidateBackup(context, uri)
+            }.onSuccess { preview ->
+                pendingRestorePreview = preview
+            }.onFailure { err ->
+                onShowMessage(err.message ?: "Invalid backup file")
+            }
+        }
+    }
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -98,7 +138,7 @@ fun SettingsScreen(
                 start = 16.dp,
                 end = 16.dp,
                 top = innerPadding.calculateTopPadding() + 8.dp,
-                bottom = innerPadding.calculateBottomPadding() + 24.dp,
+                bottom = innerPadding.calculateBottomPadding() + 28.dp,
             ),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
@@ -168,6 +208,74 @@ fun SettingsScreen(
                 }
             }
 
+            // Local Offline Backup & Restore
+            item(key = "backup_restore", contentType = "backup") {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    NagareSectionHeader(title = "LOCAL DATA & BACKUP")
+                    NagareCard {
+                        Text(
+                            text = "Offline JSON Snapshot",
+                            style = MaterialTheme.typography.bodyLarge,
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Export or restore your full double-entry ledger, accounts, IOUs, and custom SMS rules locally. Nothing leaves your phone unless you share it.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            OutlinedButton(
+                                enabled = !isBackingUp && !isRestoring,
+                                onClick = {
+                                    if (isBackingUp) return@OutlinedButton
+                                    isBackingUp = true
+                                    scope.launch {
+                                        runCatching {
+                                            BackupManager.exportAndShare(context, container.database)
+                                        }.onSuccess { count ->
+                                            onShowMessage("Exported backup ($count transactions)")
+                                        }.onFailure { err ->
+                                            onShowMessage(err.message ?: "Backup export failed")
+                                        }
+                                        isBackingUp = false
+                                    }
+                                },
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                                shape = RoundedCornerShape(12.dp),
+                            ) {
+                                if (isBackingUp) {
+                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                } else {
+                                    Icon(Icons.Outlined.FileDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                                }
+                                Spacer(modifier = Modifier.size(6.dp))
+                                Text("Export JSON")
+                            }
+                            OutlinedButton(
+                                enabled = !isBackingUp && !isRestoring,
+                                onClick = {
+                                    restoreFileLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                                },
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                                shape = RoundedCornerShape(12.dp),
+                            ) {
+                                if (isRestoring) {
+                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                } else {
+                                    Icon(Icons.Outlined.FileUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+                                }
+                                Spacer(modifier = Modifier.size(6.dp))
+                                Text("Restore JSON")
+                            }
+                        }
+                    }
+                }
+            }
+
             item(key = "roadmap", contentType = "roadmap") {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     NagareSectionHeader(title = "EXTENSIBLE MODULES (PHASE 2)")
@@ -187,7 +295,7 @@ fun SettingsScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text("Cloud Sync (Cloudflare / VPS)", style = MaterialTheme.typography.bodyLarge)
                                 Text(
-                                    "Local-only right now · Persistent sync outbox ready",
+                                    text = "Local-only · $outboxCount queued ${if (outboxCount == 1) "mutation" else "mutations"} ready for sync",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -233,6 +341,50 @@ fun SettingsScreen(
         }
     }
 
+    pendingRestorePreview?.let { preview ->
+        AlertDialog(
+            onDismissRequest = { if (!isRestoring) pendingRestorePreview = null },
+            title = { Text("Restore Local Backup?") },
+            text = {
+                Text(
+                    "Verified balanced backup containing ${preview.activeAccountCount} accounts, " +
+                        "${preview.activeTransactionCount} transactions, ${preview.peopleCount} people, and " +
+                        "${preview.customRuleCount} custom SMS rules.\n\n" +
+                        "Restoring will replace all local data on this device.",
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !isRestoring,
+                    onClick = {
+                        isRestoring = true
+                        scope.launch {
+                            runCatching {
+                                BackupManager.restoreAtomic(container.database, preview.snapshot)
+                            }.onSuccess {
+                                pendingRestorePreview = null
+                                onShowMessage("Restored ${preview.activeTransactionCount} transactions")
+                            }.onFailure { err ->
+                                onShowMessage(err.message ?: "Restore failed")
+                            }
+                            isRestoring = false
+                        }
+                    },
+                ) {
+                    Text(if (isRestoring) "Restoring..." else "Restore", color = semantic.outflow)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !isRestoring,
+                    onClick = { pendingRestorePreview = null },
+                ) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+
     roadmapDialogTopic?.let { topic ->
         AlertDialog(
             onDismissRequest = { roadmapDialogTopic = null },
@@ -240,7 +392,7 @@ fun SettingsScreen(
             text = {
                 Text(
                     if (topic == "Cloud Sync") {
-                        "Nagare is currently 100% offline and local-only. Every ledger write is architected with an extensible SyncGateway & persistent outbox seam so Cloudflare Workers/D1 or your own VPS can plug in cleanly later."
+                        "Nagare is currently 100% offline and local-only ($outboxCount outbox mutations recorded). Every ledger write uses an extensible SyncGateway & persistent outbox seam so Cloudflare Workers/D1 or your own VPS can plug in cleanly later."
                     } else {
                         "Voice capture is paused for Phase 1 while we perfect SMS parsing and ledger tracking. The database and VoiceCapturePort contracts are reserved so offline voice queuing and Sherpa-ONNX wake-word can be added without breaking your ledger."
                     },

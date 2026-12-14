@@ -6,6 +6,7 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.sqlite.db.SupportSQLiteDatabase
 import pk.nagare.core.database.dao.AccountDao
+import pk.nagare.core.database.dao.BackupDao
 import pk.nagare.core.database.dao.CaptureDao
 import pk.nagare.core.database.dao.CategoryDao
 import pk.nagare.core.database.dao.LedgerAccountDao
@@ -57,6 +58,7 @@ abstract class NagareDatabase : RoomDatabase() {
     abstract fun captureDao(): CaptureDao
     abstract fun syncOutboxDao(): SyncOutboxDao
     abstract fun voiceJobDao(): VoiceJobDao
+    abstract fun backupDao(): BackupDao
 
     companion object {
         private val TriggerCallback = object : Callback() {

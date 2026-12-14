@@ -87,6 +87,10 @@ fun LedgerScreen(
     ledgerRepo: NagareLedgerRepository,
     accounts: List<AccountWithBalanceRow>,
     initialAccountFilterId: String?,
+    initialCategoryFilterId: String? = null,
+    initialCategoryFilterName: String? = null,
+    initialTypeFilter: String? = null,
+    initialDateFilter: String? = null,
     onClearExternalFilter: () -> Unit,
     prefs: UserPreferences,
     privacyMasked: Boolean,
@@ -106,10 +110,20 @@ fun LedgerScreen(
     var selectedTypeFilter by rememberSaveable { mutableStateOf("All") }
     var selectedDateFilter by rememberSaveable { mutableStateOf("This Month") }
     var selectedAccountId by rememberSaveable { mutableStateOf<String?>(null) }
+    var selectedCategoryId by rememberSaveable { mutableStateOf<String?>(null) }
+    var selectedCategoryName by rememberSaveable { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(initialAccountFilterId) {
-        if (initialAccountFilterId != null) {
+    LaunchedEffect(initialAccountFilterId, initialCategoryFilterId, initialTypeFilter, initialDateFilter) {
+        val hasJump = initialAccountFilterId != null ||
+            initialCategoryFilterId != null ||
+            initialTypeFilter != null ||
+            initialDateFilter != null
+        if (hasJump) {
             selectedAccountId = initialAccountFilterId
+            selectedCategoryId = initialCategoryFilterId
+            selectedCategoryName = initialCategoryFilterName
+            if (initialTypeFilter != null) selectedTypeFilter = initialTypeFilter
+            if (initialDateFilter != null) selectedDateFilter = initialDateFilter
             onClearExternalFilter()
         }
     }
@@ -132,10 +146,11 @@ fun LedgerScreen(
     }
     val needsNoteOnly = selectedTypeFilter == "Needs Note"
 
-    val txnsFlow = remember(selectedAccountId, typeParam, needsNoteOnly, dateRange, query) {
+    val txnsFlow = remember(selectedAccountId, selectedCategoryId, typeParam, needsNoteOnly, dateRange, query) {
         ledgerRepo.observeTransactions(
             accountId = selectedAccountId,
             type = typeParam,
+            categoryId = selectedCategoryId,
             needsNoteOnly = needsNoteOnly,
             startEpochMs = dateRange?.startEpochMs,
             endExclusiveEpochMs = dateRange?.endExclusiveEpochMs,
@@ -235,8 +250,13 @@ fun LedgerScreen(
         }
     }
 
-    val hasActiveFilter = query.isNotBlank() || selectedTypeFilter != "All" || selectedAccountId != null || selectedDateFilter != "This Month"
+    val hasActiveFilter = query.isNotBlank() ||
+        selectedTypeFilter != "All" ||
+        selectedAccountId != null ||
+        selectedCategoryId != null ||
+        selectedDateFilter != "This Month"
     val emptyTitle = when {
+        selectedCategoryName != null -> "No ${selectedCategoryName} entries in $selectedDateFilter"
         query.isNotBlank() && selectedTypeFilter != "All" -> "No $selectedTypeFilter entries match \"$query\""
         query.isNotBlank() -> "No entries match \"$query\""
         selectedTypeFilter != "All" -> "No $selectedTypeFilter entries in $selectedDateFilter"
@@ -329,6 +349,26 @@ fun LedgerScreen(
                         },
                         label = { Text(selectedDateFilter) },
                     )
+                }
+                if (selectedCategoryId != null) {
+                    item(key = "cat_filter") {
+                        FilterChip(
+                            selected = true,
+                            onClick = {
+                                selectedCategoryId = null
+                                selectedCategoryName = null
+                            },
+                            colors = NagareThemeTokens.filterChipColors(),
+                            trailingIcon = {
+                                Icon(
+                                    imageVector = Icons.Outlined.Close,
+                                    contentDescription = "Clear category filter",
+                                    modifier = Modifier.size(15.dp),
+                                )
+                            },
+                            label = { Text(selectedCategoryName ?: "Category") },
+                        )
+                    }
                 }
                 items(accounts, key = { "acct_${it.id}" }) { acct ->
                     FilterChip(
@@ -425,6 +465,8 @@ fun LedgerScreen(
                                 query = ""
                                 selectedTypeFilter = "All"
                                 selectedAccountId = null
+                                selectedCategoryId = null
+                                selectedCategoryName = null
                                 selectedDateFilter = "This Month"
                             } else {
                                 onOpenQuickAdd(QuickAddType.OUTFLOW)

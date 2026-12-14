@@ -220,6 +220,10 @@ fun NagareAppShell(
     var quickAddInitialType by rememberSaveable { mutableStateOf<QuickAddType?>(null) }
     var selectedTransaction by remember { mutableStateOf<TransactionSummaryRow?>(null) }
     var ledgerAccountFilterJump by rememberSaveable { mutableStateOf<String?>(null) }
+    var ledgerCategoryFilterIdJump by rememberSaveable { mutableStateOf<String?>(null) }
+    var ledgerCategoryFilterNameJump by rememberSaveable { mutableStateOf<String?>(null) }
+    var ledgerTypeFilterJump by rememberSaveable { mutableStateOf<String?>(null) }
+    var ledgerDateFilterJump by rememberSaveable { mutableStateOf<String?>(null) }
     var vaultJumpToPeople by rememberSaveable { mutableStateOf(false) }
 
     val saveableStateHolder = rememberSaveableStateHolder()
@@ -415,7 +419,17 @@ fun NagareAppShell(
                                 ledgerRepo = ledgerRepo,
                                 accounts = accounts,
                                 initialAccountFilterId = ledgerAccountFilterJump,
-                                onClearExternalFilter = { ledgerAccountFilterJump = null },
+                                initialCategoryFilterId = ledgerCategoryFilterIdJump,
+                                initialCategoryFilterName = ledgerCategoryFilterNameJump,
+                                initialTypeFilter = ledgerTypeFilterJump,
+                                initialDateFilter = ledgerDateFilterJump,
+                                onClearExternalFilter = {
+                                    ledgerAccountFilterJump = null
+                                    ledgerCategoryFilterIdJump = null
+                                    ledgerCategoryFilterNameJump = null
+                                    ledgerTypeFilterJump = null
+                                    ledgerDateFilterJump = null
+                                },
                                 prefs = prefs,
                                 privacyMasked = privacyMasked,
                                 onOpenQuickAdd = { quickAddInitialType = it },
@@ -425,9 +439,19 @@ fun NagareAppShell(
                             )
                             NagareTab.INSIGHTS -> InsightsScreen(
                                 listState = insightsListState,
+                                ledgerRepo = ledgerRepo,
+                                accounts = accounts,
                                 prefs = prefs,
                                 privacyMasked = privacyMasked,
                                 onOpenQuickAdd = { quickAddInitialType = it },
+                                onDrillDownToLedger = { req ->
+                                    ledgerAccountFilterJump = req.accountId
+                                    ledgerCategoryFilterIdJump = req.categoryId
+                                    ledgerCategoryFilterNameJump = req.categoryName
+                                    ledgerTypeFilterJump = if (req.isInflow) "Inflow" else "Outflow"
+                                    ledgerDateFilterJump = req.dateFilterLabel
+                                    activeTab = NagareTab.LEDGER
+                                },
                             )
                             NagareTab.VAULT -> VaultScreen(
                                 listState = vaultListState,
@@ -467,11 +491,13 @@ fun NagareAppShell(
             exit = slideOutHorizontally(tween(160)) { it / 4 } + fadeOut(tween(120)),
         ) {
             SettingsScreen(
+                container = container,
                 prefs = prefs,
                 onSetThemeMode = onSetThemeMode,
                 onSetPrivacyOnLaunch = onSetPrivacyOnLaunch,
                 onSetGroupingStyle = onSetGroupingStyle,
                 onSetShowZeroDecimals = onSetShowZeroDecimals,
+                onShowMessage = ::showToast,
                 onBack = { overlayRoute = OverlayRoute.NONE },
             )
         }
