@@ -1,7 +1,13 @@
 package pk.nagare.app.ui.theme
 
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBarItemColors
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.SegmentedButtonColors
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SelectableChipColors
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
@@ -39,15 +45,17 @@ data class NagareSemanticColors(
     val hairlineBorder: Color,
 )
 
+// M3 secondaryContainer is mapped to brand sky-cyan (NOT inflow emerald) so NavigationBar,
+// SegmentedButtons, and FilterChips stay visually coherent with Nagare's liquid-cyan brand.
 private val DarkColorScheme = darkColorScheme(
     primary = Color(0xFF38BDF8),
     onPrimary = Color(0xFF06202E),
     primaryContainer = Color(0xFF0E2F42),
     onPrimaryContainer = Color(0xFFBAE6FD),
-    secondary = Color(0xFF34D399),
-    onSecondary = Color(0xFF04261B),
-    secondaryContainer = Color(0xFF0D2B23),
-    onSecondaryContainer = Color(0xFFA7F3D0),
+    secondary = Color(0xFF38BDF8),
+    onSecondary = Color(0xFF06202E),
+    secondaryContainer = Color(0xFF0E2F42),
+    onSecondaryContainer = Color(0xFFBAE6FD),
     tertiary = Color(0xFF818CF8),
     onTertiary = Color(0xFF131538),
     tertiaryContainer = Color(0xFF1C1F38),
@@ -76,10 +84,10 @@ private val LightColorScheme = lightColorScheme(
     onPrimary = Color(0xFFFFFFFF),
     primaryContainer = Color(0xFFE0F2FE),
     onPrimaryContainer = Color(0xFF075985),
-    secondary = Color(0xFF059669),
+    secondary = Color(0xFF0284C7),
     onSecondary = Color(0xFFFFFFFF),
-    secondaryContainer = Color(0xFFECFDF5),
-    onSecondaryContainer = Color(0xFF065F46),
+    secondaryContainer = Color(0xFFE0F2FE),
+    onSecondaryContainer = Color(0xFF075985),
     tertiary = Color(0xFF4F46E5),
     onTertiary = Color(0xFFFFFFFF),
     tertiaryContainer = Color(0xFFEEF2FF),
@@ -138,6 +146,7 @@ private val LightSemanticColors = NagareSemanticColors(
 )
 
 val LocalNagareSemanticColors = staticCompositionLocalOf { DarkSemanticColors }
+val LocalNagareIsDarkTheme = staticCompositionLocalOf { true }
 
 @Immutable
 data class NagareNumericTypography(
@@ -190,7 +199,9 @@ data class NagareNumericTypography(
     ),
 )
 
-val LocalNagareNumericTypography = staticCompositionLocalOf { NagareNumericTypography() }
+private val DefaultNumericTypography = NagareNumericTypography()
+
+val LocalNagareNumericTypography = staticCompositionLocalOf { DefaultNumericTypography }
 
 private val NagareTypography = Typography(
     titleLarge = TextStyle(
@@ -253,6 +264,40 @@ object NagareThemeTokens {
 
     val numeric: NagareNumericTypography
         @Composable get() = LocalNagareNumericTypography.current
+
+    val isDark: Boolean
+        @Composable get() = LocalNagareIsDarkTheme.current
+
+    @Composable
+    fun segmentedButtonColors(
+        activeContainerColor: Color = MaterialTheme.colorScheme.primaryContainer,
+        activeContentColor: Color = MaterialTheme.colorScheme.onPrimaryContainer,
+    ): SegmentedButtonColors = SegmentedButtonDefaults.colors(
+        activeContainerColor = activeContainerColor,
+        activeContentColor = activeContentColor,
+        activeBorderColor = MaterialTheme.colorScheme.outline,
+        inactiveContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        inactiveContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        inactiveBorderColor = LocalNagareSemanticColors.current.hairlineBorder,
+    )
+
+    @Composable
+    fun navigationBarItemColors(): NavigationBarItemColors = NavigationBarItemDefaults.colors(
+        selectedIconColor = MaterialTheme.colorScheme.primary,
+        selectedTextColor = MaterialTheme.colorScheme.primary,
+        indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+
+    @Composable
+    fun filterChipColors(): SelectableChipColors = FilterChipDefaults.filterChipColors(
+        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+        selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+        selectedLeadingIconColor = MaterialTheme.colorScheme.primary,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
 }
 
 @Composable
@@ -270,7 +315,8 @@ fun NagareTheme(
 
     CompositionLocalProvider(
         LocalNagareSemanticColors provides semanticColors,
-        LocalNagareNumericTypography provides NagareNumericTypography(),
+        LocalNagareNumericTypography provides DefaultNumericTypography,
+        LocalNagareIsDarkTheme provides useDark,
     ) {
         MaterialTheme(
             colorScheme = colorScheme,

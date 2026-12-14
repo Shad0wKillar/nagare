@@ -60,32 +60,38 @@ data class Money(
         const val DEFAULT_CURRENCY: String = "PKR"
         const val MINOR_UNITS_PER_MAJOR: Long = 100L
         const val MAX_TRANSACTION_PAISA: Long = 9_000_000_000_000L
+        private const val MAX_INPUT_LENGTH: Int = 32
+
+        // Strict grammar: optional +/-, then either plain digits, standard 3-digit grouping,
+        // or South Asian (2,2,...,3) grouping, then optional .d or .dd. No spaces or exponents.
+        private val STRICT_DECIMAL_REGEX = Regex(
+            """^[+-]?(?:\d+|\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})*,\d{3})(?:\.\d{1,2})?$""",
+        )
 
         val ZERO: Money = Money(0L, DEFAULT_CURRENCY)
 
         fun pkr(amountPaisa: Long): Money = Money(amountPaisa, DEFAULT_CURRENCY)
 
         /**
-         * Parses an exact decimal string (e.g., "1,250.50", "-500", "0.05") into integer paisa.
-         * Rejects >2 fractional digits to prevent silent precision loss.
+         * Parses a strictly validated decimal string (e.g., "1,250.50", "1,45,000", "-500", "0.05")
+         * into exact integer paisa. Rejects malformed grouping ("1,50"), embedded spaces ("1 2.34"),
+         * scientific notation ("1e5"), and >2 fractional digits.
          */
         fun parseDecimal(raw: String, currencyCode: String = DEFAULT_CURRENCY): Money {
-            val cleaned = raw.trim().replace(",", "").replace(" ", "")
-            require(cleaned.isNotEmpty()) { "Empty money string" }
-            val bd = try {
-                BigDecimal(cleaned)
-            } catch (e: NumberFormatException) {
-                throw IllegalArgumentException("Invalid decimal money format: '$raw'", e)
+            val trimmed = raw.trim()
+            require(trimmed.isNotEmpty() && trimmed.length <= MAX_INPUT_LENGTH) {
+                "Empty or oversized money string: '$raw'"
             }
-            val stripped = bd.stripTrailingZeros()
-            require(stripped.scale() <= 2) {
-                "More than 2 fractional digits not allowed: '$raw'"
+            require(STRICT_DECIMAL_REGEX.matches(trimmed)) {
+                "Invalid decimal money format: '$raw'"
             }
+            val canonical = trimmed.replace(",", "")
+            val bd = BigDecimal(canonical)
             val scaled = bd.movePointRight(2)
             val paisa = try {
                 scaled.setScale(0, RoundingMode.UNNECESSARY).longValueExact()
             } catch (e: ArithmeticException) {
-                throw IllegalArgumentException("Amount out of range or precision loss: '$raw'", e)
+                throw IllegalArgumentException("Amount out of range: '$raw'", e)
             }
             return Money(paisa, currencyCode)
         }
@@ -98,10 +104,10 @@ enum class NumberGroupingStyle {
 }
 
 data class FormattedMoneyParts(
-    val signPrefix: String,   // "", "+", or "-"
+    val signPrefix: String,     // "", "+", or "-"
     val currencyPrefix: String, // "Rs.\u00A0"
-    val majorPart: String,    // e.g., "12,500"
-    val minorPart: String,    // e.g., ".50" or ".00" or ""
+    val majorPart: String,      // e.g., "12,500"
+    val minorPart: String,      // e.g., ".50" or ".00" or ""
     val isZeroMinor: Boolean,
 ) {
     val fullText: String get() = "$signPrefix$currencyPrefix$majorPart$minorPart"
@@ -122,10 +128,14 @@ object MoneyFormatter {
             amountPaisa > 0L && showPlusForPositive -> "+"
             else -> ""
         }
-        val absPaisa = if (amountPaisa == Long.MIN_VALUE) Long.MAX_VALUE else abs(amountPaisa)
-        val major = absPaisa / 100L
-        val minor = (absPaisa % 100L).toInt()
-        val majorFormatted = formatInteger(major, groupingStyle)
+        val unsignedAbs: ULong = if (amountPaisa < 0L) {
+            (amountPaisa.inv().toULong() + 1uL)
+        } else {
+            amountPaisa.toULong()
+        }
+        val major = unsignedAbs / 100uL
+        val minor = (unsignedAbs % 100uL).toInt()
+        val majorFormatted = formatInteger(major.toString(), groupingStyle)
         val isZeroMinor = minor == 0
         val minorPart = if (!isZeroMinor || showZeroDecimals) {
             ".${minor.toString().padStart(2, '0')}"
@@ -156,8 +166,7 @@ object MoneyFormatter {
         currencyCode = currencyCode,
     ).fullText
 
-    private fun formatInteger(value: Long, style: NumberGroupingStyle): String {
-        val digits = value.toString()
+    private fun formatInteger(digits: String, style: NumberGroupingStyle): String {
         if (digits.length <= 3) return digits
         return when (style) {
             NumberGroupingStyle.STANDARD -> {

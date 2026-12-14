@@ -7,13 +7,17 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -23,41 +27,78 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import pk.nagare.app.feature.entry.QuickAddType
 import pk.nagare.app.ui.components.NagareEmptyState
+import pk.nagare.app.ui.theme.NagareThemeTokens
+
+private val LedgerFilters = listOf("All", "Outflow", "Inflow", "Transfer", "IOU", "Needs Note")
 
 @Composable
 fun LedgerScreen(
-    onOpenQuickAdd: () -> Unit,
+    listState: LazyListState,
+    onOpenQuickAdd: (QuickAddType) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var query by rememberSaveable { mutableStateOf("") }
     var selectedFilter by rememberSaveable { mutableStateOf("All") }
-    val filters = listOf("All", "Outflow", "Inflow", "Transfer", "IOU", "Needs Note")
+
+    val hasActiveFilter = query.isNotBlank() || selectedFilter != "All"
+    val emptyTitle = when {
+        query.isNotBlank() && selectedFilter != "All" -> "No $selectedFilter entries match \"$query\""
+        query.isNotBlank() -> "No entries match \"$query\""
+        selectedFilter != "All" -> "No $selectedFilter entries yet"
+        else -> "No statement entries yet"
+    }
 
     LazyColumn(
+        state = listState,
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
+        contentPadding = PaddingValues(top = 6.dp, bottom = 96.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item(key = "search_box", contentType = "search") {
             OutlinedTextField(
                 value = query,
                 onValueChange = { query = it },
-                modifier = Modifier.fillMaxWidth(),
-                placeholder = { Text("Search notes, merchants, people, amounts...") },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp),
+                placeholder = {
+                    Text(
+                        text = "Search notes, merchants, amounts...",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
                 leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
+                trailingIcon = if (query.isNotEmpty()) {
+                    {
+                        IconButton(onClick = { query = "" }) {
+                            Icon(Icons.Outlined.Close, contentDescription = "Clear search")
+                        }
+                    }
+                } else {
+                    null
+                },
                 singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 shape = MaterialTheme.shapes.medium,
             )
         }
 
         item(key = "filter_chips", contentType = "filters") {
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(filters, key = { it }, contentType = { "chip" }) { label ->
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(LedgerFilters, key = { it }, contentType = { "chip" }) { label ->
                     FilterChip(
                         selected = selectedFilter == label,
                         onClick = { selectedFilter = label },
+                        colors = NagareThemeTokens.filterChipColors(),
                         label = { Text(label) },
                     )
                 }
@@ -65,26 +106,18 @@ fun LedgerScreen(
         }
 
         item(key = "ledger_empty", contentType = "empty") {
-            Column(modifier = Modifier.padding(top = 8.dp)) {
+            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
                 NagareEmptyState(
                     icon = Icons.AutoMirrored.Outlined.ReceiptLong,
-                    title = if (query.isBlank() && selectedFilter == "All") {
-                        "No statement entries yet"
-                    } else {
-                        "No entries match \"$selectedFilter\""
-                    },
+                    title = emptyTitle,
                     subtitle = "All manual cash logs and auto-captured JazzCash/bank SMS statements will appear here with running balances and inline notes.",
-                    primaryLabel = if (query.isNotBlank() || selectedFilter != "All") {
-                        "Reset Filters"
-                    } else {
-                        "Add First Entry"
-                    },
+                    primaryLabel = if (hasActiveFilter) "Reset Filters" else "Add First Entry",
                     onPrimaryClick = {
-                        if (query.isNotBlank() || selectedFilter != "All") {
+                        if (hasActiveFilter) {
                             query = ""
                             selectedFilter = "All"
                         } else {
-                            onOpenQuickAdd()
+                            onOpenQuickAdd(QuickAddType.OUTFLOW)
                         }
                     },
                 )

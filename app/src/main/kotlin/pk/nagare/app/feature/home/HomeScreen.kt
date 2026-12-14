@@ -11,14 +11,14 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
-import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.MarkEmailUnread
 import androidx.compose.material.icons.outlined.SwapHoriz
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SegmentedButton
@@ -27,17 +27,17 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import pk.nagare.app.data.UserPreferences
+import pk.nagare.app.feature.entry.QuickAddType
 import pk.nagare.app.ui.components.NagareCard
 import pk.nagare.app.ui.components.NagareEmptyState
 import pk.nagare.app.ui.components.NagareMoneyText
@@ -45,45 +45,48 @@ import pk.nagare.app.ui.components.NagareSectionHeader
 import pk.nagare.app.ui.components.NagareStatusPill
 import pk.nagare.app.ui.theme.NagareThemeTokens
 
+@Immutable
 private data class AccountPreviewPill(
     val id: String,
     val name: String,
     val balancePaisa: Long,
 )
 
+private val HomePeriods = listOf("Week", "Month", "Year")
+private val PlaceholderAccounts = listOf(
+    AccountPreviewPill("cash", "Cash", 0L),
+    AccountPreviewPill("jazzcash", "JazzCash", 0L),
+    AccountPreviewPill("bank", "Bank", 0L),
+)
+
 @Composable
 fun HomeScreen(
+    listState: LazyListState,
     prefs: UserPreferences,
     privacyMasked: Boolean,
-    onOpenQuickAdd: () -> Unit,
+    onOpenQuickAdd: (QuickAddType) -> Unit,
     onOpenCaptureHub: () -> Unit,
     onNavigateToLedger: () -> Unit,
     onNavigateToVault: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val semantic = NagareThemeTokens.semantic
-    val haptics = LocalHapticFeedback.current
-    var selectedPeriodIndex by rememberSaveable { mutableIntStateOf(1) } // 0=Week, 1=Month, 2=Year
-    val periods = listOf("Week", "Month", "Year")
-    val placeholderAccounts = listOf(
-        AccountPreviewPill("cash", "Cash", 0L),
-        AccountPreviewPill("jazzcash", "JazzCash", 0L),
-        AccountPreviewPill("bank", "Bank", 0L),
-    )
+    var selectedPeriodIndex by rememberSaveable { mutableIntStateOf(1) }
 
     LazyColumn(
+        state = listState,
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        contentPadding = PaddingValues(top = 6.dp, bottom = 96.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item(key = "hero", contentType = "hero") {
-            NagareCard {
+            NagareCard(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
                 Text(
                     text = "TOTAL LIQUID PKR",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Spacer(modifier = Modifier.height(6.dp))
+                Spacer(modifier = Modifier.height(4.dp))
                 NagareMoneyText(
                     amountPaisa = 0L,
                     style = NagareThemeTokens.numeric.moneyHero,
@@ -105,28 +108,34 @@ fun HomeScreen(
                     NagareStatusPill(
                         text = "Exact Paisa",
                         containerColor = MaterialTheme.colorScheme.primaryContainer,
-                        contentColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                     )
                 }
             }
         }
 
         item(key = "account_pills", contentType = "accounts") {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 NagareSectionHeader(
                     title = "ACCOUNTS",
+                    modifier = Modifier.padding(start = 16.dp, end = 8.dp),
                     trailing = {
-                        TextButton(onClick = onNavigateToVault) {
+                        TextButton(
+                            onClick = onNavigateToVault,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        ) {
                             Text("Manage")
                         }
                     },
                 )
+                // Full-bleed horizontal carousel so edge cards scroll smoothly to the screen border
                 LazyRow(
+                    contentPadding = PaddingValues(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    items(placeholderAccounts, key = { it.id }, contentType = { "acct_pill" }) { account ->
+                    items(PlaceholderAccounts, key = { it.id }, contentType = { "acct_pill" }) { account ->
                         NagareCard(
-                            modifier = Modifier.widthIn(min = 132.dp),
+                            modifier = Modifier.widthIn(min = 128.dp),
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
                             onClick = onNavigateToVault,
                         ) {
@@ -139,41 +148,60 @@ fun HomeScreen(
                             NagareMoneyText(
                                 amountPaisa = account.balancePaisa,
                                 style = NagareThemeTokens.numeric.moneyRow,
-                                showZeroDecimals = false,
+                                showZeroDecimals = prefs.showZeroDecimalsOnSummary,
                                 groupingStyle = prefs.groupingStyle,
                                 privacyMasked = privacyMasked,
                             )
                         }
                     }
                     item(key = "transfer_shortcut", contentType = "action_pill") {
-                        FilterChip(
-                            selected = false,
-                            onClick = onOpenQuickAdd,
-                            label = { Text("Transfer") },
-                            leadingIcon = {
+                        NagareCard(
+                            modifier = Modifier.widthIn(min = 116.dp),
+                            containerColor = semantic.transferContainer,
+                            borderColor = semantic.transfer.copy(alpha = 0.35f),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                            onClick = { onOpenQuickAdd(QuickAddType.TRANSFER) },
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
                                 Icon(
                                     imageVector = Icons.Outlined.SwapHoriz,
                                     contentDescription = null,
+                                    tint = semantic.transfer,
                                 )
-                            },
-                            modifier = Modifier.height(64.dp),
-                        )
+                                Text(
+                                    text = "Transfer",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = semantic.transfer,
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = "ATM / Wallet",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
             }
         }
 
         item(key = "period_flow", contentType = "flow_card") {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.padding(horizontal = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                    periods.forEachIndexed { index, label ->
+                    HomePeriods.forEachIndexed { index, label ->
                         SegmentedButton(
                             selected = selectedPeriodIndex == index,
-                            onClick = {
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                selectedPeriodIndex = index
-                            },
-                            shape = SegmentedButtonDefaults.itemShape(index, periods.size),
+                            onClick = { selectedPeriodIndex = index },
+                            shape = SegmentedButtonDefaults.itemShape(index, HomePeriods.size),
+                            colors = NagareThemeTokens.segmentedButtonColors(),
+                            icon = {},
                         ) {
                             Text(label)
                         }
@@ -181,16 +209,16 @@ fun HomeScreen(
                 }
                 NagareCard {
                     Text(
-                        text = "${periods[selectedPeriodIndex]} Cashflow",
+                        text = "${HomePeriods[selectedPeriodIndex]} Cashflow",
                         style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    Spacer(modifier = Modifier.height(12.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Column {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "Inflow",
                                 style = MaterialTheme.typography.labelSmall,
@@ -207,7 +235,10 @@ fun HomeScreen(
                                 privacyMasked = privacyMasked,
                             )
                         }
-                        Column {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
                             Text(
                                 text = "Outflow",
                                 style = MaterialTheme.typography.labelSmall,
@@ -223,7 +254,10 @@ fun HomeScreen(
                                 privacyMasked = privacyMasked,
                             )
                         }
-                        Column(horizontalAlignment = Alignment.End) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            horizontalAlignment = Alignment.End,
+                        ) {
                             Text(
                                 text = "Net Flow",
                                 style = MaterialTheme.typography.labelSmall,
@@ -245,11 +279,12 @@ fun HomeScreen(
 
         item(key = "onboarding_empty", contentType = "empty") {
             NagareEmptyState(
+                modifier = Modifier.padding(horizontal = 16.dp),
                 icon = Icons.Outlined.AccountBalanceWallet,
                 title = "Ready to track every paisa",
                 subtitle = "Set up your Cash, JazzCash, and Bank accounts or test Pakistani SMS auto-capture.",
                 primaryLabel = "Log First Entry",
-                onPrimaryClick = onOpenQuickAdd,
+                onPrimaryClick = { onOpenQuickAdd(QuickAddType.OUTFLOW) },
                 secondaryLabel = "SMS Hub",
                 onSecondaryClick = onOpenCaptureHub,
             )
@@ -257,6 +292,7 @@ fun HomeScreen(
 
         item(key = "view_ledger", contentType = "footer") {
             NagareCard(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                 onClick = onNavigateToLedger,
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
             ) {
@@ -266,13 +302,14 @@ fun HomeScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Row(
+                        modifier = Modifier.weight(1f),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Icon(
-                            imageVector = Icons.Outlined.MarkEmailUnread,
+                            imageVector = Icons.AutoMirrored.Outlined.ReceiptLong,
                             contentDescription = null,
-                            tint = semantic.attention,
+                            tint = MaterialTheme.colorScheme.primary,
                         )
                         Column {
                             Text(
@@ -287,9 +324,9 @@ fun HomeScreen(
                         }
                     }
                     Icon(
-                        imageVector = Icons.Outlined.Add,
-                        contentDescription = "Open Ledger",
-                        tint = MaterialTheme.colorScheme.primary,
+                        imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }

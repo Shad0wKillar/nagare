@@ -8,8 +8,10 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.CloudSync
@@ -27,6 +29,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -34,6 +37,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import pk.nagare.app.data.UserPreferences
 import pk.nagare.app.ui.components.NagareCard
@@ -42,6 +46,17 @@ import pk.nagare.app.ui.components.NagareStatusPill
 import pk.nagare.app.ui.theme.NagareThemeTokens
 import pk.nagare.app.ui.theme.ThemeMode
 import pk.nagare.core.model.NumberGroupingStyle
+
+private val ThemeOptions = listOf(
+    ThemeMode.DARK to "Dark",
+    ThemeMode.LIGHT to "Light",
+    ThemeMode.SYSTEM to "System",
+)
+
+private val GroupingOptions = listOf(
+    NumberGroupingStyle.STANDARD to "145,000",
+    NumberGroupingStyle.SOUTH_ASIAN to "1,45,000",
+)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -59,8 +74,12 @@ fun SettingsScreen(
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
+        containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.background,
+                ),
                 title = { Text("Settings") },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
@@ -74,13 +93,16 @@ fun SettingsScreen(
         },
     ) { innerPadding ->
         LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding),
-            contentPadding = PaddingValues(16.dp),
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(
+                start = 16.dp,
+                end = 16.dp,
+                top = innerPadding.calculateTopPadding() + 8.dp,
+                bottom = innerPadding.calculateBottomPadding() + 24.dp,
+            ),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            item(key = "appearance") {
+            item(key = "appearance", contentType = "appearance") {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     NagareSectionHeader(title = "APPEARANCE & FORMATTING")
                     NagareCard {
@@ -88,18 +110,15 @@ fun SettingsScreen(
                             text = "Theme",
                             style = MaterialTheme.typography.bodyLarge,
                         )
-                        Spacer(modifier = Modifier.height(10.dp))
-                        val modes = listOf(
-                            ThemeMode.DARK to "Dark",
-                            ThemeMode.LIGHT to "Light",
-                            ThemeMode.SYSTEM to "System",
-                        )
+                        Spacer(modifier = Modifier.height(8.dp))
                         SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                            modes.forEachIndexed { idx, (mode, label) ->
+                            ThemeOptions.forEachIndexed { idx, (mode, label) ->
                                 SegmentedButton(
                                     selected = prefs.themeMode == mode,
                                     onClick = { onSetThemeMode(mode) },
-                                    shape = SegmentedButtonDefaults.itemShape(idx, modes.size),
+                                    shape = SegmentedButtonDefaults.itemShape(idx, ThemeOptions.size),
+                                    colors = NagareThemeTokens.segmentedButtonColors(),
+                                    icon = {},
                                 ) {
                                     Text(label)
                                 }
@@ -112,30 +131,33 @@ fun SettingsScreen(
                             style = MaterialTheme.typography.bodyLarge,
                         )
                         Spacer(modifier = Modifier.height(8.dp))
-                        val styles = listOf(
-                            NumberGroupingStyle.STANDARD to "145,000",
-                            NumberGroupingStyle.SOUTH_ASIAN to "1,45,000",
-                        )
                         SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                            styles.forEachIndexed { idx, (style, label) ->
+                            GroupingOptions.forEachIndexed { idx, (style, label) ->
                                 SegmentedButton(
                                     selected = prefs.groupingStyle == style,
                                     onClick = { onSetGroupingStyle(style) },
-                                    shape = SegmentedButtonDefaults.itemShape(idx, styles.size),
+                                    shape = SegmentedButtonDefaults.itemShape(idx, GroupingOptions.size),
+                                    colors = NagareThemeTokens.segmentedButtonColors(),
+                                    icon = {},
                                 ) {
-                                    Text(label)
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelLarge.copy(
+                                            fontFeatureSettings = "tnum",
+                                        ),
+                                    )
                                 }
                             }
                         }
 
-                        Spacer(modifier = Modifier.height(14.dp))
+                        Spacer(modifier = Modifier.height(12.dp))
                         SettingsToggleRow(
                             title = "Hide balances on launch",
-                            subtitle = "Start in Privacy Mode (Rs. •••••) until toggled",
+                            subtitle = "Start in Privacy Mode (Rs.\u00A0•••••) until toggled",
                             checked = prefs.privacyOnLaunch,
                             onCheckedChange = onSetPrivacyOnLaunch,
                         )
-                        Spacer(modifier = Modifier.height(10.dp))
+                        Spacer(modifier = Modifier.height(4.dp))
                         SettingsToggleRow(
                             title = "Show .00 paisa on summaries",
                             subtitle = "Ledger statements always keep exact paisa",
@@ -146,7 +168,7 @@ fun SettingsScreen(
                 }
             }
 
-            item(key = "roadmap") {
+            item(key = "roadmap", contentType = "roadmap") {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     NagareSectionHeader(title = "EXTENSIBLE MODULES (PHASE 2)")
                     NagareCard(
@@ -155,26 +177,20 @@ fun SettingsScreen(
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            Row(
-                                modifier = Modifier.weight(1f),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.CloudSync,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
+                            Icon(
+                                imageVector = Icons.Outlined.CloudSync,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Cloud Sync (Cloudflare / VPS)", style = MaterialTheme.typography.bodyLarge)
+                                Text(
+                                    "Local-only right now · Persistent sync outbox ready",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
-                                Column {
-                                    Text("Cloud Sync (Cloudflare / VPS)", style = MaterialTheme.typography.bodyLarge)
-                                    Text(
-                                        "Local-only right now · Persistent sync outbox ready",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
                             }
                             NagareStatusPill(
                                 text = "Soon",
@@ -190,26 +206,20 @@ fun SettingsScreen(
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            Row(
-                                modifier = Modifier.weight(1f),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.MicNone,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
+                            Icon(
+                                imageVector = Icons.Outlined.MicNone,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Zero-Touch Voice Entry", style = MaterialTheme.typography.bodyLarge)
+                                Text(
+                                    "Hands-free English/Urdu logging with offline audio queue",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
-                                Column {
-                                    Text("Zero-Touch Voice Entry", style = MaterialTheme.typography.bodyLarge)
-                                    Text(
-                                        "Hands-free English/Urdu logging with offline audio queue",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
                             }
                             NagareStatusPill(
                                 text = "Soon",
@@ -253,11 +263,19 @@ private fun SettingsToggleRow(
     onCheckedChange: (Boolean) -> Unit,
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .toggleable(
+                value = checked,
+                role = Role.Switch,
+                onValueChange = onCheckedChange,
+            )
+            .padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+        Column(modifier = Modifier.weight(1f)) {
             Text(text = title, style = MaterialTheme.typography.bodyLarge)
             Text(
                 text = subtitle,
@@ -265,6 +283,6 @@ private fun SettingsToggleRow(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        Switch(checked = checked, onCheckedChange = null)
     }
 }

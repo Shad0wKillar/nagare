@@ -6,13 +6,19 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.runtime.DisposableEffect
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
@@ -23,10 +29,13 @@ import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.MailOutline
 import androidx.compose.material.icons.outlined.MarkEmailUnread
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
@@ -41,17 +50,21 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import pk.nagare.app.app.NagareApplication
@@ -59,12 +72,16 @@ import pk.nagare.app.data.UserPreferences
 import pk.nagare.app.data.UserPreferencesRepository
 import pk.nagare.app.feature.capture.CaptureHubScreen
 import pk.nagare.app.feature.entry.QuickAddSheet
+import pk.nagare.app.feature.entry.QuickAddType
 import pk.nagare.app.feature.home.HomeScreen
 import pk.nagare.app.feature.insights.InsightsScreen
 import pk.nagare.app.feature.ledger.LedgerScreen
 import pk.nagare.app.feature.settings.SettingsScreen
 import pk.nagare.app.feature.vault.VaultScreen
 import pk.nagare.app.ui.theme.NagareTheme
+import pk.nagare.app.ui.theme.NagareThemeTokens
+import pk.nagare.app.ui.theme.ThemeMode
+import pk.nagare.core.model.NumberGroupingStyle
 
 enum class NagareTab(
     val label: String,
@@ -121,24 +138,36 @@ fun NagareRoot(
     prefsRepo: UserPreferencesRepository,
     onThemeResolved: (Boolean) -> Unit = {},
 ) {
-    val prefs by prefsRepo.preferences.collectAsStateWithLifecycle(initialValue = UserPreferences())
+    // Resolve DataStore preferences before rendering balances so privacyOnLaunch never flashes unmasked figures.
+    val loadedPrefs by prefsRepo.preferences.collectAsStateWithLifecycle(initialValue = null)
     val scope = rememberCoroutineScope()
+
+    val prefs = loadedPrefs
+    if (prefs == null) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0xFF0B0F14)),
+        )
+        return
+    }
+
     val systemDark = isSystemInDarkTheme()
     val isDark = when (prefs.themeMode) {
-        pk.nagare.app.ui.theme.ThemeMode.DARK -> true
-        pk.nagare.app.ui.theme.ThemeMode.LIGHT -> false
-        pk.nagare.app.ui.theme.ThemeMode.SYSTEM -> systemDark
+        ThemeMode.DARK -> true
+        ThemeMode.LIGHT -> false
+        ThemeMode.SYSTEM -> systemDark
     }
     DisposableEffect(isDark) {
         onThemeResolved(isDark)
         onDispose {}
     }
 
-    var privacyMasked by rememberSaveable { mutableStateOf(false) }
+    var privacyMasked by rememberSaveable { mutableStateOf(prefs.privacyOnLaunch) }
     var privacyInitialized by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(prefs.privacyOnLaunch) {
-        if (!privacyInitialized && prefs.privacyOnLaunch) {
-            privacyMasked = true
+    LaunchedEffect(Unit) {
+        if (!privacyInitialized) {
+            privacyMasked = prefs.privacyOnLaunch
             privacyInitialized = true
         }
     }
@@ -147,6 +176,7 @@ fun NagareRoot(
         NagareAppShell(
             prefs = prefs,
             privacyMasked = privacyMasked,
+            pendingSmsCount = 0,
             onTogglePrivacy = { privacyMasked = !privacyMasked },
             onSetThemeMode = { mode -> scope.launch { prefsRepo.setThemeMode(mode) } },
             onSetPrivacyOnLaunch = { enabled -> scope.launch { prefsRepo.setPrivacyOnLaunch(enabled) } },
@@ -161,30 +191,201 @@ fun NagareRoot(
 fun NagareAppShell(
     prefs: UserPreferences,
     privacyMasked: Boolean,
+    pendingSmsCount: Int,
     onTogglePrivacy: () -> Unit,
-    onSetThemeMode: (pk.nagare.app.ui.theme.ThemeMode) -> Unit,
+    onSetThemeMode: (ThemeMode) -> Unit,
     onSetPrivacyOnLaunch: (Boolean) -> Unit,
-    onSetGroupingStyle: (pk.nagare.core.model.NumberGroupingStyle) -> Unit,
+    onSetGroupingStyle: (NumberGroupingStyle) -> Unit,
     onSetShowZeroDecimals: (Boolean) -> Unit,
 ) {
     var activeTab by rememberSaveable { mutableStateOf(NagareTab.HOME) }
     var overlayRoute by rememberSaveable { mutableStateOf(OverlayRoute.NONE) }
-    var showQuickAdd by rememberSaveable { mutableStateOf(false) }
+    var quickAddInitialType by rememberSaveable { mutableStateOf<QuickAddType?>(null) }
+
+    val saveableStateHolder = rememberSaveableStateHolder()
+    val homeListState = rememberLazyListState()
+    val ledgerListState = rememberLazyListState()
+    val insightsListState = rememberLazyListState()
+    val vaultListState = rememberLazyListState()
 
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
-    val haptics = LocalHapticFeedback.current
 
+    // Back closes overlays first, then returns non-Home tabs to Home.
     BackHandler(enabled = overlayRoute != OverlayRoute.NONE) {
         overlayRoute = OverlayRoute.NONE
     }
+    BackHandler(enabled = overlayRoute == OverlayRoute.NONE && activeTab != NagareTab.HOME) {
+        activeTab = NagareTab.HOME
+    }
 
-    when (overlayRoute) {
-        OverlayRoute.CAPTURE_HUB -> {
-            CaptureHubScreen(onBack = { overlayRoute = OverlayRoute.NONE })
-            return
+    Box(modifier = Modifier.fillMaxSize()) {
+        Scaffold(
+            modifier = Modifier.fillMaxSize(),
+            containerColor = MaterialTheme.colorScheme.background,
+            snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+            topBar = {
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.background,
+                    ),
+                    title = {
+                        Text(
+                            text = if (activeTab == NagareTab.HOME) "Nagare" else activeTab.label,
+                            modifier = Modifier.semantics { heading() },
+                            style = MaterialTheme.typography.titleLarge,
+                        )
+                    },
+                    actions = {
+                        IconButton(
+                            onClick = onTogglePrivacy,
+                            modifier = Modifier.semantics {
+                                stateDescription = if (privacyMasked) "Balances hidden" else "Balances visible"
+                            },
+                        ) {
+                            Icon(
+                                imageVector = if (privacyMasked) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                contentDescription = if (privacyMasked) "Show balances" else "Hide balances",
+                            )
+                        }
+                        IconButton(onClick = { overlayRoute = OverlayRoute.CAPTURE_HUB }) {
+                            if (pendingSmsCount > 0) {
+                                BadgedBox(
+                                    badge = {
+                                        Badge(
+                                            containerColor = NagareThemeTokens.semantic.attention,
+                                            contentColor = MaterialTheme.colorScheme.background,
+                                        ) {
+                                            Text(pendingSmsCount.toString())
+                                        }
+                                    },
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.MarkEmailUnread,
+                                        contentDescription = "SMS Capture Hub, $pendingSmsCount pending",
+                                    )
+                                }
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Outlined.MailOutline,
+                                    contentDescription = "SMS Capture Hub",
+                                )
+                            }
+                        }
+                        IconButton(onClick = { overlayRoute = OverlayRoute.SETTINGS }) {
+                            Icon(
+                                imageVector = Icons.Outlined.Settings,
+                                contentDescription = "Settings",
+                            )
+                        }
+                    },
+                )
+            },
+            floatingActionButton = {
+                if (activeTab != NagareTab.INSIGHTS) {
+                    FloatingActionButton(
+                        onClick = { quickAddInitialType = QuickAddType.OUTFLOW },
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Add,
+                            contentDescription = "Add transaction",
+                        )
+                    }
+                }
+            },
+            bottomBar = {
+                NavigationBar(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                ) {
+                    val navItemColors = NagareThemeTokens.navigationBarItemColors()
+                    NagareTab.entries.forEach { tab ->
+                        val selected = activeTab == tab
+                        NavigationBarItem(
+                            selected = selected,
+                            colors = navItemColors,
+                            onClick = {
+                                if (activeTab != tab) {
+                                    activeTab = tab
+                                } else {
+                                    scope.launch {
+                                        when (tab) {
+                                            NagareTab.HOME -> homeListState.animateScrollToItem(0)
+                                            NagareTab.LEDGER -> ledgerListState.animateScrollToItem(0)
+                                            NagareTab.INSIGHTS -> insightsListState.animateScrollToItem(0)
+                                            NagareTab.VAULT -> vaultListState.animateScrollToItem(0)
+                                        }
+                                    }
+                                }
+                            },
+                            icon = {
+                                Icon(
+                                    imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                    contentDescription = tab.label,
+                                )
+                            },
+                            label = { Text(tab.label) },
+                        )
+                    }
+                }
+            },
+        ) { innerPadding ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+            ) {
+                Crossfade(
+                    targetState = activeTab,
+                    animationSpec = tween(durationMillis = 120),
+                    label = "nagare_tab_crossfade",
+                ) { tab ->
+                    saveableStateHolder.SaveableStateProvider(key = tab) {
+                        when (tab) {
+                            NagareTab.HOME -> HomeScreen(
+                                listState = homeListState,
+                                prefs = prefs,
+                                privacyMasked = privacyMasked,
+                                onOpenQuickAdd = { quickAddInitialType = it },
+                                onOpenCaptureHub = { overlayRoute = OverlayRoute.CAPTURE_HUB },
+                                onNavigateToLedger = { activeTab = NagareTab.LEDGER },
+                                onNavigateToVault = { activeTab = NagareTab.VAULT },
+                            )
+                            NagareTab.LEDGER -> LedgerScreen(
+                                listState = ledgerListState,
+                                onOpenQuickAdd = { quickAddInitialType = it },
+                            )
+                            NagareTab.INSIGHTS -> InsightsScreen(
+                                listState = insightsListState,
+                                prefs = prefs,
+                                privacyMasked = privacyMasked,
+                                onOpenQuickAdd = { quickAddInitialType = it },
+                            )
+                            NagareTab.VAULT -> VaultScreen(
+                                listState = vaultListState,
+                                onOpenQuickAdd = { quickAddInitialType = it },
+                            )
+                        }
+                    }
+                }
+            }
         }
-        OverlayRoute.SETTINGS -> {
+
+        // Layered overlays keep the main Scaffold + tab scroll/filter state completely alive underneath.
+        AnimatedVisibility(
+            visible = overlayRoute == OverlayRoute.CAPTURE_HUB,
+            enter = slideInHorizontally(tween(180)) { it / 4 } + fadeIn(tween(150)),
+            exit = slideOutHorizontally(tween(160)) { it / 4 } + fadeOut(tween(120)),
+        ) {
+            CaptureHubScreen(onBack = { overlayRoute = OverlayRoute.NONE })
+        }
+
+        AnimatedVisibility(
+            visible = overlayRoute == OverlayRoute.SETTINGS,
+            enter = slideInHorizontally(tween(180)) { it / 4 } + fadeIn(tween(150)),
+            exit = slideOutHorizontally(tween(160)) { it / 4 } + fadeOut(tween(120)),
+        ) {
             SettingsScreen(
                 prefs = prefs,
                 onSetThemeMode = onSetThemeMode,
@@ -193,136 +394,18 @@ fun NagareAppShell(
                 onSetShowZeroDecimals = onSetShowZeroDecimals,
                 onBack = { overlayRoute = OverlayRoute.NONE },
             )
-            return
-        }
-        OverlayRoute.NONE -> Unit
-    }
-
-    Scaffold(
-        modifier = Modifier.fillMaxSize(),
-        containerColor = MaterialTheme.colorScheme.background,
-        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
-        topBar = {
-            TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background,
-                ),
-                title = {
-                    Text(
-                        text = if (activeTab == NagareTab.HOME) "Nagare" else activeTab.label,
-                        style = MaterialTheme.typography.titleLarge,
-                    )
-                },
-                actions = {
-                    IconButton(onClick = {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onTogglePrivacy()
-                    }) {
-                        Icon(
-                            imageVector = if (privacyMasked) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
-                            contentDescription = if (privacyMasked) "Show balances" else "Hide balances",
-                        )
-                    }
-                    IconButton(onClick = { overlayRoute = OverlayRoute.CAPTURE_HUB }) {
-                        Icon(
-                            imageVector = Icons.Outlined.MarkEmailUnread,
-                            contentDescription = "SMS Capture Hub",
-                        )
-                    }
-                    IconButton(onClick = { overlayRoute = OverlayRoute.SETTINGS }) {
-                        Icon(
-                            imageVector = Icons.Outlined.Settings,
-                            contentDescription = "Settings",
-                        )
-                    }
-                },
-            )
-        },
-        floatingActionButton = {
-            if (activeTab != NagareTab.INSIGHTS) {
-                FloatingActionButton(
-                    onClick = {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        showQuickAdd = true
-                    },
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary,
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Add,
-                        contentDescription = "Add transaction",
-                    )
-                }
-            }
-        },
-        bottomBar = {
-            NavigationBar(
-                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-            ) {
-                NagareTab.entries.forEach { tab ->
-                    val selected = activeTab == tab
-                    NavigationBarItem(
-                        selected = selected,
-                        onClick = {
-                            if (activeTab != tab) {
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                activeTab = tab
-                            }
-                        },
-                        icon = {
-                            Icon(
-                                imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                contentDescription = tab.label,
-                            )
-                        },
-                        label = { Text(tab.label) },
-                    )
-                }
-            }
-        },
-    ) { innerPadding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding),
-        ) {
-            Crossfade(
-                targetState = activeTab,
-                animationSpec = tween(durationMillis = 120),
-                label = "nagare_tab_crossfade",
-            ) { tab ->
-                when (tab) {
-                    NagareTab.HOME -> HomeScreen(
-                        prefs = prefs,
-                        privacyMasked = privacyMasked,
-                        onOpenQuickAdd = { showQuickAdd = true },
-                        onOpenCaptureHub = { overlayRoute = OverlayRoute.CAPTURE_HUB },
-                        onNavigateToLedger = { activeTab = NagareTab.LEDGER },
-                        onNavigateToVault = { activeTab = NagareTab.VAULT },
-                    )
-                    NagareTab.LEDGER -> LedgerScreen(
-                        onOpenQuickAdd = { showQuickAdd = true },
-                    )
-                    NagareTab.INSIGHTS -> InsightsScreen(
-                        prefs = prefs,
-                        privacyMasked = privacyMasked,
-                        onOpenQuickAdd = { showQuickAdd = true },
-                    )
-                    NagareTab.VAULT -> VaultScreen(
-                        onOpenQuickAdd = { showQuickAdd = true },
-                    )
-                }
-            }
         }
     }
 
-    if (showQuickAdd) {
+    quickAddInitialType?.let { initialType ->
         QuickAddSheet(
-            onDismiss = { showQuickAdd = false },
-            onPreviewSave = { typeName ->
-                showQuickAdd = false
+            initialType = initialType,
+            groupingStyle = prefs.groupingStyle,
+            onDismiss = { quickAddInitialType = null },
+            onPreviewSave = { type ->
+                quickAddInitialType = null
                 scope.launch {
-                    snackbarHostState.showSnackbar("$typeName flow ready — persistence wired in Milestone 1 & 2")
+                    snackbarHostState.showSnackbar("${type.label} flow ready — persistence arrives in Milestone 1 & 2")
                 }
             },
         )
