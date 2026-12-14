@@ -1,5 +1,6 @@
 package pk.nagare.app.platform.capture
 
+import androidx.room.withTransaction
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -85,12 +86,35 @@ class CaptureIngestionService(
 
     suspend fun processPendingQueue(): Int {
         ledgerRepo.ensureSeeded()
-        val now = clock.nowEpochMs()
-        val pending = db.captureDao().findPendingRawEvents(nowEpochMs = now, limit = 50)
+        val customRules = loadCustomRuleSpecs()
         var imported = 0
-        for (event in pending) {
-            val outcome = processExistingRawEvent(event)
-            if (outcome is CaptureOutcome.Imported) imported++
+        var batches = 0
+        while (batches < MAX_BATCHES_PER_SWEEP) {
+            batches++
+            val now = clock.nowEpochMs()
+            val pending = db.captureDao().findPendingRawEvents(nowEpochMs = now, limit = 50)
+            if (pending.isEmpty()) break
+            for (event in pending) {
+                val outcome = runCatching {
+                    processExistingRawEvent(event, customRules)
+                }.getOrElse { err ->
+                    val nextAttempt = event.attemptCount + 1
+                    val backoffMs = 60_000L * (1L shl nextAttempt.coerceAtMost(5))
+                    runCatching {
+                        db.captureDao().updateRawEvent(
+                            event.copy(
+                                parseStatus = ParseStatus.FAILED.name,
+                                rejectReason = (err.message ?: err::class.simpleName ?: "Unknown error").take(240),
+                                attemptCount = nextAttempt,
+                                nextAttemptAtEpochMs = clock.nowEpochMs() + backoffMs,
+                            ),
+                        )
+                    }
+                    CaptureOutcome.Rejected(err.message ?: "Processing error")
+                }
+                if (outcome is CaptureOutcome.Imported) imported++
+            }
+            if (pending.size < 50) break
         }
         return imported
     }
@@ -100,6 +124,7 @@ class CaptureIngestionService(
      */
     suspend fun ingestNow(input: RawSmsInput, allowDuplicateHash: Boolean = false): CaptureOutcome {
         ledgerRepo.ensureSeeded()
+        val customRules = loadCustomRuleSpecs()
         val normalized = SmsNormalizer.normalize(input.body)
         val rawHash = if (allowDuplicateHash) {
             SmsNormalizer.computeRawHash(input.sender, "$normalized#${idGenerator.nextId()}", input.receivedAtEpochMs)
@@ -123,7 +148,7 @@ class CaptureIngestionService(
         if (inserted == -1L) {
             return CaptureOutcome.Duplicate("Identical message already captured")
         }
-        return processExistingRawEvent(entity)
+        return processExistingRawEvent(entity, customRules)
     }
 
     suspend fun loadCustomRuleSpecs(): List<CustomRuleSpec> =
@@ -142,8 +167,10 @@ class CaptureIngestionService(
             )
         }
 
-    private suspend fun processExistingRawEvent(event: RawCapturedEventEntity): CaptureOutcome {
-        val customRules = loadCustomRuleSpecs()
+    private suspend fun processExistingRawEvent(
+        event: RawCapturedEventEntity,
+        customRules: List<CustomRuleSpec>,
+    ): CaptureOutcome {
         val input = RawSmsInput(
             sender = event.sender,
             body = event.rawBody,
@@ -151,173 +178,234 @@ class CaptureIngestionService(
             source = runCatching { CaptureSource.valueOf(event.source) }.getOrDefault(CaptureSource.SMS),
             packageName = event.packageName,
         )
-        return when (val result = PakistaniSmsParser.parse(input, customRules)) {
-            is SmsParseResult.Rejected -> {
-                db.captureDao().updateRawEvent(
-                    event.copy(
-                        parseStatus = ParseStatus.IGNORED.name,
-                        rejectReason = result.reason,
-                        attemptCount = event.attemptCount + 1,
-                    ),
-                )
-                CaptureOutcome.Rejected(result.reason)
-            }
-            is SmsParseResult.Unrecognized -> {
-                db.captureDao().updateRawEvent(
-                    event.copy(
-                        parseStatus = ParseStatus.NEEDS_REVIEW.name,
-                        attemptCount = event.attemptCount + 1,
-                    ),
-                )
-                CaptureOutcome.Unrecognized(result.normalizedBody)
-            }
-            is SmsParseResult.Matched -> {
-                val parsed = result.transaction
-                val scopeKey = parsed.provider.name
+        val parseResult = PakistaniSmsParser.parse(input, customRules)
 
-                // Scoped TID / RRN dedup check
-                if (!parsed.externalRefId.isNullOrBlank()) {
-                    val existing = ledgerRepo.findTransactionByExternalRef(scopeKey, parsed.externalRefId!!)
-                    if (existing != null) {
-                        db.captureDao().linkEventToTransaction(
-                            CapturedEventTransactionLinkEntity(
-                                rawEventId = event.id,
-                                transactionId = existing.id,
-                                linkRole = "CORROBORATING",
-                                linkedAtEpochMs = clock.nowEpochMs(),
-                            ),
-                        )
+        return db.withTransaction {
+            when (parseResult) {
+                is SmsParseResult.Rejected -> {
+                    db.captureDao().updateRawEvent(
+                        event.copy(
+                            parseStatus = ParseStatus.IGNORED.name,
+                            rejectReason = parseResult.reason,
+                            attemptCount = event.attemptCount + 1,
+                        ),
+                    )
+                    CaptureOutcome.Rejected(parseResult.reason)
+                }
+                is SmsParseResult.Unrecognized -> {
+                    db.captureDao().updateRawEvent(
+                        event.copy(
+                            parseStatus = ParseStatus.NEEDS_REVIEW.name,
+                            attemptCount = event.attemptCount + 1,
+                        ),
+                    )
+                    CaptureOutcome.Unrecognized(parseResult.normalizedBody)
+                }
+                is SmsParseResult.Matched -> {
+                    val parsed = parseResult.transaction
+                    // Scope by provider + transaction type so reversals quoting original debit's TID are not swallowed!
+                    val scopeKey = "${parsed.provider.name}:${parsed.type.name}"
+
+                    // 1. Scoped TID / RRN dedup check (atomic inside transaction)
+                    if (!parsed.externalRefId.isNullOrBlank()) {
+                        val existing = db.transactionDao().findByExternalRef(scopeKey, parsed.externalRefId!!)
+                        if (existing != null) {
+                            linkCorroboratingAndMarkDuplicate(event, existing.id, parsed, scopeKey)
+                            return@withTransaction CaptureOutcome.Duplicate("Duplicate reference TID:${parsed.externalRefId}")
+                        }
+                    }
+
+                    val accounts = ledgerRepo.observeAccountsWithBalances().first()
+                    val matchedAccount = matchAccount(accounts, parsed)
+                    if (matchedAccount == null && parsed.provider == ProviderCode.GENERIC_BANK) {
                         db.captureDao().updateRawEvent(
                             event.copy(
-                                parseStatus = ParseStatus.DUPLICATE.name,
+                                parseStatus = ParseStatus.NEEDS_REVIEW.name,
                                 matchedRuleId = parsed.ruleId,
-                                externalRefScope = scopeKey,
-                                externalRefId = parsed.externalRefId,
+                                rejectReason = "Could not determine target account",
                                 attemptCount = event.attemptCount + 1,
                             ),
                         )
-                        return CaptureOutcome.Duplicate("Duplicate reference TID:${parsed.externalRefId}")
+                        return@withTransaction CaptureOutcome.Unrecognized(event.normalizedBody)
                     }
-                }
+                    val targetAccount = matchedAccount
+                        ?: accounts.firstOrNull()
+                        ?: error("No active accounts exist")
 
-                val accounts = ledgerRepo.observeAccountsWithBalances().first()
-                val targetAccount = matchAccount(accounts, parsed)
-                    ?: accounts.firstOrNull()
-                    ?: error("No active accounts exist")
-
-                val cashAccount = accounts.firstOrNull { it.kind == AccountKind.CASH.name }
-                val txnSource = if (event.source == CaptureSource.NOTIFICATION.name) {
-                    TransactionSource.NOTIFICATION
-                } else {
-                    TransactionSource.SMS
-                }
-                val commandId = "cap_${event.id}"
-
-                val txnId = when {
-                    parsed.type == TransactionType.TRANSFER && cashAccount != null && cashAccount.id != targetAccount.id -> {
-                        ledgerRepo.recordTransfer(
-                            fromAccountId = targetAccount.id,
-                            toAccountId = cashAccount.id,
-                            amountPaisa = parsed.amountPaisa,
-                            feePaisa = parsed.feePaisa,
-                            note = parsed.customDefaultNote ?: "ATM Withdrawal",
-                            needsNote = true,
-                            source = txnSource,
-                            rawMessageId = event.id,
-                            externalRefScope = parsed.externalRefId?.let { scopeKey },
-                            externalRefId = parsed.externalRefId,
-                            occurredAtEpochMs = event.originalTimestampEpochMs,
-                            commandId = commandId,
-                        )
+                    val txnSource = if (event.source == CaptureSource.NOTIFICATION.name) {
+                        TransactionSource.NOTIFICATION
+                    } else {
+                        TransactionSource.SMS
                     }
-                    parsed.type == TransactionType.INFLOW -> {
-                        ledgerRepo.recordInflow(
+
+                    // 2. Cross-source (SMS <-> Notification) fuzzy dedup within +-3 minutes when TID is absent
+                    if (parsed.externalRefId.isNullOrBlank() &&
+                        (txnSource == TransactionSource.SMS || txnSource == TransactionSource.NOTIFICATION)
+                    ) {
+                        val crossMatch = db.transactionDao().findRecentOppositeSourceMatch(
                             accountId = targetAccount.id,
+                            type = parsed.type.name,
                             amountPaisa = parsed.amountPaisa,
-                            feePaisa = parsed.feePaisa,
-                            categoryId = parsed.suggestedCategoryId,
-                            merchant = parsed.merchantOrCounterparty,
-                            note = parsed.customDefaultNote,
-                            needsNote = parsed.customDefaultNote == null,
-                            source = txnSource,
-                            rawMessageId = event.id,
-                            externalRefScope = parsed.externalRefId?.let { scopeKey },
-                            externalRefId = parsed.externalRefId,
-                            occurredAtEpochMs = event.originalTimestampEpochMs,
-                            commandId = commandId,
+                            excludeSource = txnSource.name,
+                            minEpochMs = event.originalTimestampEpochMs - CROSS_SOURCE_DEDUP_WINDOW_MS,
+                            maxEpochMs = event.originalTimestampEpochMs + CROSS_SOURCE_DEDUP_WINDOW_MS,
                         )
+                        if (crossMatch != null) {
+                            linkCorroboratingAndMarkDuplicate(event, crossMatch.id, parsed, scopeKey)
+                            // Still record bank balance if present on the corroborating message
+                            parsed.reportedBalancePaisa?.let { balPaisa ->
+                                ledgerRepo.recordBankBalanceObservation(
+                                    accountId = targetAccount.id,
+                                    reportedBalancePaisa = balPaisa,
+                                    effectiveAtEpochMs = event.originalTimestampEpochMs,
+                                    balanceKind = BalanceKind.AVAILABLE,
+                                    rawEventId = event.id,
+                                    source = event.source,
+                                )
+                            }
+                            return@withTransaction CaptureOutcome.Duplicate("Corroborated existing alert for same amount")
+                        }
                     }
-                    else -> {
-                        ledgerRepo.recordOutflow(
-                            accountId = targetAccount.id,
-                            amountPaisa = parsed.amountPaisa,
-                            feePaisa = parsed.feePaisa,
-                            categoryId = parsed.suggestedCategoryId,
-                            merchant = parsed.merchantOrCounterparty,
-                            note = parsed.customDefaultNote,
-                            needsNote = parsed.customDefaultNote == null,
-                            source = txnSource,
-                            rawMessageId = event.id,
-                            externalRefScope = parsed.externalRefId?.let { scopeKey },
-                            externalRefId = parsed.externalRefId,
-                            occurredAtEpochMs = event.originalTimestampEpochMs,
-                            commandId = commandId,
-                        )
-                    }
-                }
 
-                db.captureDao().linkEventToTransaction(
-                    CapturedEventTransactionLinkEntity(
-                        rawEventId = event.id,
+                    val cashAccount = accounts.firstOrNull { it.kind == AccountKind.CASH.name }
+                    val commandId = "cap_${event.id}"
+
+                    val txnId = when {
+                        parsed.type == TransactionType.TRANSFER && cashAccount != null && cashAccount.id != targetAccount.id -> {
+                            ledgerRepo.recordTransfer(
+                                fromAccountId = targetAccount.id,
+                                toAccountId = cashAccount.id,
+                                amountPaisa = parsed.amountPaisa,
+                                feePaisa = parsed.feePaisa,
+                                note = parsed.customDefaultNote ?: "ATM Withdrawal",
+                                needsNote = true,
+                                source = txnSource,
+                                rawMessageId = event.id,
+                                externalRefScope = parsed.externalRefId?.let { scopeKey },
+                                externalRefId = parsed.externalRefId,
+                                occurredAtEpochMs = event.originalTimestampEpochMs,
+                                commandId = commandId,
+                            )
+                        }
+                        parsed.type == TransactionType.INFLOW -> {
+                            ledgerRepo.recordInflow(
+                                accountId = targetAccount.id,
+                                amountPaisa = parsed.amountPaisa,
+                                feePaisa = parsed.feePaisa,
+                                categoryId = parsed.suggestedCategoryId,
+                                merchant = parsed.merchantOrCounterparty,
+                                note = parsed.customDefaultNote,
+                                needsNote = parsed.customDefaultNote == null,
+                                source = txnSource,
+                                rawMessageId = event.id,
+                                externalRefScope = parsed.externalRefId?.let { scopeKey },
+                                externalRefId = parsed.externalRefId,
+                                occurredAtEpochMs = event.originalTimestampEpochMs,
+                                commandId = commandId,
+                            )
+                        }
+                        else -> {
+                            ledgerRepo.recordOutflow(
+                                accountId = targetAccount.id,
+                                amountPaisa = parsed.amountPaisa,
+                                feePaisa = parsed.feePaisa,
+                                categoryId = parsed.suggestedCategoryId,
+                                merchant = parsed.merchantOrCounterparty,
+                                note = parsed.customDefaultNote,
+                                needsNote = parsed.customDefaultNote == null,
+                                source = txnSource,
+                                rawMessageId = event.id,
+                                externalRefScope = parsed.externalRefId?.let { scopeKey },
+                                externalRefId = parsed.externalRefId,
+                                occurredAtEpochMs = event.originalTimestampEpochMs,
+                                commandId = commandId,
+                            )
+                        }
+                    }
+
+                    db.captureDao().linkEventToTransaction(
+                        CapturedEventTransactionLinkEntity(
+                            rawEventId = event.id,
+                            transactionId = txnId,
+                            linkRole = "PRIMARY",
+                            linkedAtEpochMs = clock.nowEpochMs(),
+                        ),
+                    )
+
+                    // Record bank-reported balance for Vault SMS Reconciliation badge
+                    parsed.reportedBalancePaisa?.let { balPaisa ->
+                        ledgerRepo.recordBankBalanceObservation(
+                            accountId = targetAccount.id,
+                            reportedBalancePaisa = balPaisa,
+                            effectiveAtEpochMs = event.originalTimestampEpochMs,
+                            balanceKind = BalanceKind.AVAILABLE,
+                            rawEventId = event.id,
+                            source = event.source,
+                        )
+                    }
+
+                    val auditJson = json.encodeToString(
+                        ParsedEventAuditDto(
+                            provider = parsed.provider.name,
+                            ruleId = parsed.ruleId,
+                            type = parsed.type.name,
+                            amountPaisa = parsed.amountPaisa.toString(),
+                            feePaisa = parsed.feePaisa.toString(),
+                            merchant = parsed.merchantOrCounterparty,
+                            externalRefId = parsed.externalRefId,
+                            reportedBalancePaisa = parsed.reportedBalancePaisa?.toString(),
+                        ),
+                    )
+                    db.captureDao().updateRawEvent(
+                        event.copy(
+                            parseStatus = ParseStatus.PARSED.name,
+                            matchedRuleId = parsed.ruleId,
+                            confidence = parsed.confidence,
+                            parsedJson = auditJson,
+                            externalRefScope = parsed.externalRefId?.let { scopeKey },
+                            externalRefId = parsed.externalRefId,
+                            attemptCount = event.attemptCount + 1,
+                        ),
+                    )
+
+                    CaptureOutcome.Imported(
                         transactionId = txnId,
-                        linkRole = "PRIMARY",
-                        linkedAtEpochMs = clock.nowEpochMs(),
-                    ),
-                )
-
-                // Record bank-reported balance for Vault SMS Reconciliation badge
-                parsed.reportedBalancePaisa?.let { balPaisa ->
-                    ledgerRepo.recordBankBalanceObservation(
-                        accountId = targetAccount.id,
-                        reportedBalancePaisa = balPaisa,
-                        effectiveAtEpochMs = event.originalTimestampEpochMs,
-                        balanceKind = BalanceKind.AVAILABLE,
-                        rawEventId = event.id,
-                        source = event.source,
+                        accountName = targetAccount.name,
+                        parsed = parsed,
                     )
                 }
-
-                val auditJson = json.encodeToString(
-                    ParsedEventAuditDto(
-                        provider = parsed.provider.name,
-                        ruleId = parsed.ruleId,
-                        type = parsed.type.name,
-                        amountPaisa = parsed.amountPaisa.toString(),
-                        feePaisa = parsed.feePaisa.toString(),
-                        merchant = parsed.merchantOrCounterparty,
-                        externalRefId = parsed.externalRefId,
-                        reportedBalancePaisa = parsed.reportedBalancePaisa?.toString(),
-                    ),
-                )
-                db.captureDao().updateRawEvent(
-                    event.copy(
-                        parseStatus = ParseStatus.PARSED.name,
-                        matchedRuleId = parsed.ruleId,
-                        confidence = parsed.confidence,
-                        parsedJson = auditJson,
-                        externalRefScope = parsed.externalRefId?.let { scopeKey },
-                        externalRefId = parsed.externalRefId,
-                        attemptCount = event.attemptCount + 1,
-                    ),
-                )
-
-                CaptureOutcome.Imported(
-                    transactionId = txnId,
-                    accountName = targetAccount.name,
-                    parsed = parsed,
-                )
             }
         }
+    }
+
+    private suspend fun linkCorroboratingAndMarkDuplicate(
+        event: RawCapturedEventEntity,
+        existingTransactionId: String,
+        parsed: ParsedSmsTransaction,
+        scopeKey: String,
+    ) {
+        db.captureDao().linkEventToTransaction(
+            CapturedEventTransactionLinkEntity(
+                rawEventId = event.id,
+                transactionId = existingTransactionId,
+                linkRole = "CORROBORATING",
+                linkedAtEpochMs = clock.nowEpochMs(),
+            ),
+        )
+        db.captureDao().updateRawEvent(
+            event.copy(
+                parseStatus = ParseStatus.DUPLICATE.name,
+                matchedRuleId = parsed.ruleId,
+                externalRefScope = parsed.externalRefId?.let { scopeKey },
+                externalRefId = parsed.externalRefId,
+                attemptCount = event.attemptCount + 1,
+            ),
+        )
+    }
+
+    companion object {
+        private const val MAX_BATCHES_PER_SWEEP = 20
+        private const val CROSS_SOURCE_DEDUP_WINDOW_MS = 180_000L // +-3 minutes
     }
 
     private fun matchAccount(

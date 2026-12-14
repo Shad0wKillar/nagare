@@ -391,6 +391,31 @@ interface TransactionDao {
 
     @Query(
         """
+        SELECT * FROM transactions
+        WHERE accountId = :accountId
+          AND type = :type
+          AND amountPaisa = :amountPaisa
+          AND source != :excludeSource
+          AND source IN ('SMS', 'NOTIFICATION')
+          AND occurredAtEpochMs BETWEEN :minEpochMs AND :maxEpochMs
+          AND ledgerState = 'POSTED'
+          AND deletedAtEpochMs IS NULL
+          AND isSandbox = 0
+        ORDER BY occurredAtEpochMs DESC
+        LIMIT 1
+        """,
+    )
+    suspend fun findRecentOppositeSourceMatch(
+        accountId: String,
+        type: String,
+        amountPaisa: Long,
+        excludeSource: String,
+        minEpochMs: Long,
+        maxEpochMs: Long,
+    ): TransactionEntity?
+
+    @Query(
+        """
         SELECT COALESCE(SUM(ia.allocatedPrincipalPaisa), 0)
         FROM iou_allocations ia
         INNER JOIN transactions s ON s.id = ia.settlementTransactionId

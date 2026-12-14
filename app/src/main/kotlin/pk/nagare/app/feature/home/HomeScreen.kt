@@ -305,14 +305,25 @@ fun HomeScreen(
                         )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "$needsNoteCount auto-tracked ${if (needsNoteCount == 1) "entry needs" else "entries need"} a note",
-                                style = MaterialTheme.typography.bodyLarge,
+                                text = "$needsNoteCount ${if (needsNoteCount == 1) "entry needs" else "entries need"} a note",
+                                style = MaterialTheme.typography.titleSmall,
                                 color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                             latestNeedsNote?.let { preview ->
-                                val amtLabel = if (privacyMasked) "Rs.\u00A0•••••" else MoneyFormatter.format(preview.amountPaisa, groupingStyle = prefs.groupingStyle)
+                                val amtLabel = if (privacyMasked) {
+                                    "Rs.\u00A0•••••"
+                                } else {
+                                    MoneyFormatter.format(
+                                        preview.amountPaisa,
+                                        showZeroDecimals = prefs.showZeroDecimalsOnSummary,
+                                        groupingStyle = prefs.groupingStyle,
+                                    )
+                                }
+                                val leadLabel = preview.merchant?.takeIf { it.isNotBlank() } ?: preview.accountName
                                 Text(
-                                    text = "${preview.accountName} · $amtLabel · ${preview.merchant ?: "Tap to review"}",
+                                    text = "$leadLabel · $amtLabel · ${preview.accountName}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
@@ -323,7 +334,7 @@ fun HomeScreen(
                         NagareStatusPill(
                             text = "Review",
                             containerColor = semantic.attention,
-                            contentColor = MaterialTheme.colorScheme.background,
+                            contentColor = androidx.compose.ui.graphics.Color(0xFF0B0F14),
                         )
                     }
                 }

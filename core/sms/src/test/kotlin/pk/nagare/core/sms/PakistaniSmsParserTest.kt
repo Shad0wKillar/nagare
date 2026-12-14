@@ -233,4 +233,38 @@ class PakistaniSmsParserTest {
         // Trailing period robustness ("Rs. 500.")
         assertEquals(50_000L, SmsNormalizer.extractFirstAmountPaisa(SmsNormalizer.normalize("Amount Rs. 500.")))
     }
+
+    @Test
+    fun handlesReviewEdgeCasesSouthAsianUrduSeparatorsFalseRejectionsAndTid() {
+        // South Asian comma grouping: PKR 1,45,000 must parse as 14,500,000 paisa, NOT Rs. 1!
+        val southAsian = PakistaniSmsParser.parse(
+            RawSmsInput("HBL", "A/C XXXX1234 credited with PKR 1,45,000. Fee: PKR 10.00.", t0),
+        ) as SmsParseResult.Matched
+        assertEquals(14_500_000L, southAsian.transaction.amountPaisa)
+        assertEquals(1_000L, southAsian.transaction.feePaisa)
+
+        // Urdu thousands separator U+066C: PKR ۱٬۲۰۰ must parse as Rs. 1,200!
+        val urduSep = PakistaniSmsParser.parse(
+            RawSmsInput("8558", "آپ کے اکاؤنٹ میں PKR ۱٬۲۰۰ موصول ہو گئے", t0),
+        ) as SmsParseResult.Matched
+        assertEquals(120_000L, urduSep.transaction.amountPaisa)
+
+        // "Salary bonus credited" and "Discount Mart" must NOT be rejected by promo filter!
+        val bonus = PakistaniSmsParser.parse(
+            RawSmsInput("HBL", "Salary bonus PKR 25,000 credited to your A/C XXXX1234.", t0),
+        ) as SmsParseResult.Matched
+        assertEquals(2_500_000L, bonus.transaction.amountPaisa)
+
+        val discMart = PakistaniSmsParser.parse(
+            RawSmsInput("8079", "PKR 2,400 charged at Discount Mart as POS purchase, from A/C xxx1475 on 14-Dec-26", t0),
+        ) as SmsParseResult.Matched
+        assertEquals(240_000L, discMart.transaction.amountPaisa)
+
+        // Word-bounded sender resolution: "PUBLIC" must NOT match UBL; "Ref Number" must NOT be captured as TID!
+        assertEquals(null, PakistaniSmsParser.resolveProvider("PUBLIC", null, "hello"))
+        val noFalseTid = PakistaniSmsParser.parse(
+            RawSmsInput("HBL", "PKR 500.00 debited from A/C XXXX1234. Ref Number unavailable.", t0),
+        ) as SmsParseResult.Matched
+        assertEquals(null, noFalseTid.transaction.externalRefId)
+    }
 }
