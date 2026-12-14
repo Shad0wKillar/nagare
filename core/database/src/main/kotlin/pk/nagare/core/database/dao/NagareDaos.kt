@@ -28,16 +28,21 @@ data class AccountWithBalanceRow(
     val kind: String,
     val currencyCode: String,
     val bookClass: String,
+    val openingBalancePaisa: Long,
     val balancePaisa: Long,
     val lastBankReportedBalancePaisa: Long?,
     val lastBankReportedBalanceAtEpochMs: Long?,
+    val lastBankReportedBalanceKind: String?,
     val institutionCode: String?,
     val maskedIdentifier: String?,
     val colorToken: String,
     val iconToken: String,
     val sortOrder: Int,
     val isArchived: Boolean,
-)
+) {
+    /** Positive means bank reports MORE than Nagare; negative means bank reports LESS. */
+    val driftPaisa: Long? get() = lastBankReportedBalancePaisa?.let { it - balancePaisa }
+}
 
 data class PeriodFlowTotalsRow(
     val inflowPaisa: Long,
@@ -45,7 +50,14 @@ data class PeriodFlowTotalsRow(
     val transferVolumePaisa: Long,
 )
 
+data class FlowBucketRow(
+    val bucketKey: String,
+    val inflowPaisa: Long,
+    val outflowPaisa: Long,
+)
+
 data class CategoryTotalRow(
+    val bucketKey: String,
     val categoryId: String?,
     val categoryName: String,
     val colorToken: String,
@@ -54,17 +66,42 @@ data class CategoryTotalRow(
     val txnCount: Int,
 )
 
+data class MerchantTotalRow(
+    val merchantKey: String,
+    val displayName: String,
+    val totalPaisa: Long,
+    val txnCount: Int,
+)
+
+data class PersonPeriodSummaryRow(
+    val personId: String,
+    val displayName: String,
+    val totalVolumePaisa: Long,
+    val txnCount: Int,
+)
+
 data class PersonBalanceRow(
     val id: String,
     val displayName: String,
     val normalizedPhone: String?,
-    val receivablePaisa: Long, // >0 means they owe you
-    val payablePaisa: Long,    // >0 means you owe them
+    val receivablePaisa: Long,
+    val payablePaisa: Long,
     val lastActivityEpochMs: Long?,
 ) {
     /** Positive = they owe you; Negative = you owe them. */
     val netPaisa: Long get() = receivablePaisa - payablePaisa
 }
+
+data class OpenIouRow(
+    val originTransactionId: String,
+    val type: String,
+    val amountPaisa: Long,
+    val settledPaisa: Long,
+    val remainingPaisa: Long,
+    val accountName: String,
+    val note: String?,
+    val occurredAtEpochMs: Long,
+)
 
 data class TransactionSummaryRow(
     val id: String,
@@ -76,6 +113,8 @@ data class TransactionSummaryRow(
     val counterAccountName: String?,
     val amountPaisa: Long,
     val feePaisa: Long,
+    val feeTreatment: String,
+    val accountSignedDeltaPaisa: Long, // Signed delta on primary accountId (>0 inflow/repaid, <0 outflow/paid)
     val currencyCode: String,
     val categoryId: String?,
     val categoryName: String?,
@@ -92,10 +131,21 @@ data class TransactionSummaryRow(
     val occurredAtEpochMs: Long,
 )
 
+data class AccountLedgerEntryRow(
+    val transactionId: String,
+    val type: String?,
+    val entryKind: String,
+    val accountSignedDeltaPaisa: Long,
+    val occurredAtEpochMs: Long,
+)
+
 @Dao
 interface LedgerAccountDao {
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insert(entity: LedgerAccountEntity)
+
+    @Update
+    suspend fun update(entity: LedgerAccountEntity)
 
     @Query("SELECT * FROM ledger_accounts WHERE systemRole = :role AND currencyCode = :currency AND deletedAtEpochMs IS NULL LIMIT 1")
     suspend fun findBySystemRole(role: String, currency: String = "PKR"): LedgerAccountEntity?
@@ -116,7 +166,7 @@ interface AccountDao {
     suspend fun findById(id: String): AccountEntity?
 
     @Query("SELECT COUNT(*) FROM accounts WHERE deletedAtEpochMs IS NULL")
-    suspend fun countActive(): Int
+    suspend fun countAllNotDeleted(): Int
 
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertBalanceObservation(entity: AccountBalanceObservationEntity)
@@ -130,6 +180,7 @@ interface AccountDao {
             a.kind AS kind,
             a.currencyCode AS currencyCode,
             la.bookClass AS bookClass,
+            a.openingBalancePaisa AS openingBalancePaisa,
             COALESCE((
                 SELECT SUM(p.signedPaisa)
                 FROM postings p
@@ -141,6 +192,7 @@ interface AccountDao {
             ), 0) AS balancePaisa,
             a.lastBankReportedBalancePaisa AS lastBankReportedBalancePaisa,
             a.lastBankReportedBalanceAtEpochMs AS lastBankReportedBalanceAtEpochMs,
+            a.lastBankReportedBalanceKind AS lastBankReportedBalanceKind,
             a.institutionCode AS institutionCode,
             a.maskedIdentifier AS maskedIdentifier,
             a.colorToken AS colorToken,
@@ -175,16 +227,31 @@ interface AccountDao {
         SELECT COALESCE(SUM(p.signedPaisa), 0)
         FROM postings p
         INNER JOIN transactions t ON t.id = p.transactionId
+        WHERE p.ledgerAccountId = :ledgerAccountId
+          AND p.occurredAtEpochMs < :beforeEpochMs
+          AND t.ledgerState = 'POSTED'
+          AND t.deletedAtEpochMs IS NULL
+          AND t.isSandbox = 0
+        """,
+    )
+    fun observeAccountBalanceBefore(ledgerAccountId: String, beforeEpochMs: Long): Flow<Long>
+
+    @Query(
+        """
+        SELECT COALESCE(SUM(p.signedPaisa), 0)
+        FROM postings p
+        INNER JOIN transactions t ON t.id = p.transactionId
         INNER JOIN accounts a ON a.ledgerAccountId = p.ledgerAccountId
         INNER JOIN ledger_accounts la ON la.id = a.ledgerAccountId
         WHERE a.deletedAtEpochMs IS NULL
+          AND (:includeArchived = 1 OR a.isArchived = 0)
           AND la.bookClass IN ('ASSET', 'LIABILITY')
           AND t.ledgerState = 'POSTED'
           AND t.deletedAtEpochMs IS NULL
           AND t.isSandbox = 0
         """,
     )
-    fun observeTotalLiquidPaisa(): Flow<Long>
+    fun observeTotalLiquidPaisa(includeArchived: Boolean = false): Flow<Long>
 }
 
 @Dao
@@ -194,6 +261,9 @@ interface CategoryDao {
 
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insert(entity: CategoryEntity)
+
+    @Update
+    suspend fun update(entity: CategoryEntity)
 
     @Query("SELECT COUNT(*) FROM categories WHERE deletedAtEpochMs IS NULL")
     suspend fun countActive(): Int
@@ -209,6 +279,9 @@ interface CategoryDao {
 interface PersonDao {
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insert(entity: PersonEntity)
+
+    @Update
+    suspend fun update(entity: PersonEntity)
 
     @Query("SELECT * FROM people WHERE id = :id AND deletedAtEpochMs IS NULL LIMIT 1")
     suspend fun findById(id: String): PersonEntity?
@@ -273,17 +346,48 @@ interface TransactionDao {
     @Query("DELETE FROM postings WHERE transactionId = :transactionId")
     suspend fun deletePostingsForTransaction(transactionId: String)
 
+    @Query("SELECT * FROM postings WHERE transactionId = :transactionId ORDER BY lineOrdinal ASC")
+    suspend fun findPostingsForTransaction(transactionId: String): List<PostingEntity>
+
+    @Query(
+        """
+        UPDATE postings
+        SET categoryId = :categoryId
+        WHERE transactionId = :transactionId
+          AND component = 'PRINCIPAL'
+          AND ledgerAccountId IN (
+              SELECT id FROM ledger_accounts WHERE bookClass IN ('INCOME', 'EXPENSE')
+          )
+        """,
+    )
+    suspend fun updatePrincipalPostingCategory(transactionId: String, categoryId: String?)
+
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertRevision(entity: TransactionRevisionEntity)
 
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertIouAllocation(entity: IouAllocationEntity)
 
+    @Query("SELECT * FROM iou_allocations WHERE settlementTransactionId = :settlementId")
+    suspend fun findIouAllocationsForSettlement(settlementId: String): List<IouAllocationEntity>
+
     @Query("SELECT * FROM transactions WHERE commandId = :commandId LIMIT 1")
     suspend fun findByCommandId(commandId: String): TransactionEntity?
 
     @Query("SELECT * FROM transactions WHERE id = :id LIMIT 1")
     suspend fun findById(id: String): TransactionEntity?
+
+    @Query(
+        """
+        SELECT * FROM transactions
+        WHERE externalRefScope = :scope
+          AND externalRefId = :refId
+          AND deletedAtEpochMs IS NULL
+          AND isSandbox = 0
+        LIMIT 1
+        """,
+    )
+    suspend fun findByExternalRef(scope: String, refId: String): TransactionEntity?
 
     @Query(
         """
@@ -312,6 +416,33 @@ interface TransactionDao {
 
     @Query(
         """
+        SELECT
+            t.id AS originTransactionId,
+            COALESCE(t.type, '') AS type,
+            t.amountPaisa AS amountPaisa,
+            COALESCE(SUM(CASE WHEN s.id IS NOT NULL THEN ia.allocatedPrincipalPaisa ELSE 0 END), 0) AS settledPaisa,
+            t.amountPaisa - COALESCE(SUM(CASE WHEN s.id IS NOT NULL THEN ia.allocatedPrincipalPaisa ELSE 0 END), 0) AS remainingPaisa,
+            a.name AS accountName,
+            t.note AS note,
+            t.occurredAtEpochMs AS occurredAtEpochMs
+        FROM transactions t
+        INNER JOIN accounts a ON a.id = t.accountId
+        LEFT JOIN iou_allocations ia ON ia.originTransactionId = t.id
+        LEFT JOIN transactions s ON s.id = ia.settlementTransactionId AND s.ledgerState = 'POSTED' AND s.deletedAtEpochMs IS NULL
+        WHERE t.personId = :personId
+          AND t.type IN ('IOU_GIVEN', 'IOU_RECEIVED')
+          AND t.ledgerState = 'POSTED'
+          AND t.deletedAtEpochMs IS NULL
+          AND t.isSandbox = 0
+        GROUP BY t.id
+        HAVING remainingPaisa > 0
+        ORDER BY t.occurredAtEpochMs ASC, t.id ASC
+        """,
+    )
+    fun observeOpenIousWithRemaining(personId: String): Flow<List<OpenIouRow>>
+
+    @Query(
+        """
         SELECT COUNT(*) FROM transactions
         WHERE needsNote = 1
           AND ledgerState = 'POSTED'
@@ -333,6 +464,57 @@ interface TransactionDao {
             ca.name AS counterAccountName,
             t.amountPaisa AS amountPaisa,
             t.feePaisa AS feePaisa,
+            t.feeTreatment AS feeTreatment,
+            COALESCE((
+                SELECT SUM(p.signedPaisa) FROM postings p
+                WHERE p.transactionId = t.id AND p.ledgerAccountId = a.ledgerAccountId
+            ), 0) AS accountSignedDeltaPaisa,
+            t.currencyCode AS currencyCode,
+            t.categoryId AS categoryId,
+            c.name AS categoryName,
+            c.colorToken AS categoryColorToken,
+            c.iconToken AS categoryIconToken,
+            t.personId AS personId,
+            COALESCE(pe.displayName, t.personName) AS personName,
+            t.merchant AS merchant,
+            t.note AS note,
+            t.needsNote AS needsNote,
+            t.source AS source,
+            t.rawMessageId AS rawMessageId,
+            t.externalRefId AS externalRefId,
+            t.occurredAtEpochMs AS occurredAtEpochMs
+        FROM transactions t
+        INNER JOIN accounts a ON a.id = t.accountId
+        LEFT JOIN accounts ca ON ca.id = t.counterAccountId
+        LEFT JOIN categories c ON c.id = t.categoryId
+        LEFT JOIN people pe ON pe.id = t.personId
+        WHERE t.needsNote = 1
+          AND t.ledgerState = 'POSTED'
+          AND t.deletedAtEpochMs IS NULL
+          AND t.isSandbox = 0
+        ORDER BY t.occurredAtEpochMs DESC, t.id DESC
+        LIMIT 1
+        """,
+    )
+    fun observeLatestNeedsNoteTransaction(): Flow<TransactionSummaryRow?>
+
+    @Query(
+        """
+        SELECT
+            t.id AS id,
+            t.type AS type,
+            t.entryKind AS entryKind,
+            t.accountId AS accountId,
+            a.name AS accountName,
+            t.counterAccountId AS counterAccountId,
+            ca.name AS counterAccountName,
+            t.amountPaisa AS amountPaisa,
+            t.feePaisa AS feePaisa,
+            t.feeTreatment AS feeTreatment,
+            COALESCE((
+                SELECT SUM(p.signedPaisa) FROM postings p
+                WHERE p.transactionId = t.id AND p.ledgerAccountId = a.ledgerAccountId
+            ), 0) AS accountSignedDeltaPaisa,
             t.currencyCode AS currencyCode,
             t.categoryId AS categoryId,
             c.name AS categoryName,
@@ -355,7 +537,7 @@ interface TransactionDao {
         WHERE t.ledgerState = 'POSTED'
           AND t.deletedAtEpochMs IS NULL
           AND t.isSandbox = 0
-          AND t.entryKind = 'BUSINESS'
+          AND (:includeAdjustments = 1 OR t.entryKind = 'BUSINESS')
           AND (:accountId IS NULL OR t.accountId = :accountId OR t.counterAccountId = :accountId)
           AND (:type IS NULL OR t.type = :type)
           AND (:categoryId IS NULL OR t.categoryId = :categoryId)
@@ -364,12 +546,14 @@ interface TransactionDao {
           AND (:startEpochMs IS NULL OR t.occurredAtEpochMs >= :startEpochMs)
           AND (:endExclusiveEpochMs IS NULL OR t.occurredAtEpochMs < :endExclusiveEpochMs)
           AND (
-              :searchQuery IS NULL OR :searchQuery = ''
-              OR COALESCE(t.note, '') LIKE '%' || :searchQuery || '%'
-              OR COALESCE(t.merchant, '') LIKE '%' || :searchQuery || '%'
-              OR COALESCE(pe.displayName, COALESCE(t.personName, '')) LIKE '%' || :searchQuery || '%'
-              OR COALESCE(c.name, '') LIKE '%' || :searchQuery || '%'
-              OR a.name LIKE '%' || :searchQuery || '%'
+              :escapedSearchQuery IS NULL OR :escapedSearchQuery = ''
+              OR COALESCE(t.note, '') LIKE '%' || :escapedSearchQuery || '%' ESCAPE '\'
+              OR COALESCE(t.merchant, '') LIKE '%' || :escapedSearchQuery || '%' ESCAPE '\'
+              OR COALESCE(pe.displayName, COALESCE(t.personName, '')) LIKE '%' || :escapedSearchQuery || '%' ESCAPE '\'
+              OR COALESCE(c.name, '') LIKE '%' || :escapedSearchQuery || '%' ESCAPE '\'
+              OR a.name LIKE '%' || :escapedSearchQuery || '%' ESCAPE '\'
+              OR COALESCE(ca.name, '') LIKE '%' || :escapedSearchQuery || '%' ESCAPE '\'
+              OR COALESCE(t.externalRefId, '') LIKE '%' || :escapedSearchQuery || '%' ESCAPE '\'
           )
         ORDER BY t.occurredAtEpochMs DESC, t.id DESC
         LIMIT :limit
@@ -381,21 +565,48 @@ interface TransactionDao {
         categoryId: String? = null,
         personId: String? = null,
         needsNoteOnly: Boolean = false,
+        includeAdjustments: Boolean = false,
         startEpochMs: Long? = null,
         endExclusiveEpochMs: Long? = null,
-        searchQuery: String? = null,
+        escapedSearchQuery: String? = null,
         limit: Int = 500,
     ): Flow<List<TransactionSummaryRow>>
 
+    @Query(
+        """
+        SELECT
+            t.id AS transactionId,
+            t.type AS type,
+            t.entryKind AS entryKind,
+            SUM(p.signedPaisa) AS accountSignedDeltaPaisa,
+            t.occurredAtEpochMs AS occurredAtEpochMs
+        FROM postings p
+        INNER JOIN transactions t ON t.id = p.transactionId
+        WHERE p.ledgerAccountId = :ledgerAccountId
+          AND t.ledgerState = 'POSTED'
+          AND t.deletedAtEpochMs IS NULL
+          AND t.isSandbox = 0
+          AND (:startEpochMs IS NULL OR p.occurredAtEpochMs >= :startEpochMs)
+          AND (:endExclusiveEpochMs IS NULL OR p.occurredAtEpochMs < :endExclusiveEpochMs)
+        GROUP BY t.id
+        ORDER BY t.occurredAtEpochMs ASC, t.id ASC
+        """,
+    )
+    fun observeAccountLedgerEntries(
+        ledgerAccountId: String,
+        startEpochMs: Long? = null,
+        endExclusiveEpochMs: Long? = null,
+    ): Flow<List<AccountLedgerEntryRow>>
+
     /**
-     * Exact period income and expense derived strictly from INCOME & EXPENSE ledger postings.
-     * Transfers, ATM withdrawals, opening balances, and IOU principal are automatically excluded!
+     * Single-pass period cashflow totals over postings, properly attributing transfer fees
+     * ONLY to the paying account (ADDED_TO_SOURCE -> accountId, WITHHELD -> counterAccountId).
      */
     @Query(
         """
         SELECT
             COALESCE((
-                SELECT -SUM(p.signedPaisa)
+                SELECT SUM(CASE WHEN la.bookClass = 'INCOME' THEN -p.signedPaisa ELSE 0 END)
                 FROM postings p
                 INNER JOIN ledger_accounts la ON la.id = p.ledgerAccountId
                 INNER JOIN transactions t ON t.id = p.transactionId
@@ -403,9 +614,9 @@ interface TransactionDao {
                   AND t.ledgerState = 'POSTED'
                   AND t.deletedAtEpochMs IS NULL
                   AND t.isSandbox = 0
-                  AND t.occurredAtEpochMs >= :startEpochMs
-                  AND t.occurredAtEpochMs < :endExclusiveEpochMs
-                  AND (:accountId IS NULL OR t.accountId = :accountId OR t.counterAccountId = :accountId)
+                  AND p.occurredAtEpochMs >= :startEpochMs
+                  AND p.occurredAtEpochMs < :endExclusiveEpochMs
+                  AND (:accountId IS NULL OR t.accountId = :accountId)
             ), 0) AS inflowPaisa,
             COALESCE((
                 SELECT SUM(p.signedPaisa)
@@ -416,9 +627,14 @@ interface TransactionDao {
                   AND t.ledgerState = 'POSTED'
                   AND t.deletedAtEpochMs IS NULL
                   AND t.isSandbox = 0
-                  AND t.occurredAtEpochMs >= :startEpochMs
-                  AND t.occurredAtEpochMs < :endExclusiveEpochMs
-                  AND (:accountId IS NULL OR t.accountId = :accountId OR t.counterAccountId = :accountId)
+                  AND p.occurredAtEpochMs >= :startEpochMs
+                  AND p.occurredAtEpochMs < :endExclusiveEpochMs
+                  AND (
+                      :accountId IS NULL
+                      OR (p.component != 'FEE' AND t.accountId = :accountId)
+                      OR (p.component = 'FEE' AND t.feeTreatment != 'WITHHELD_FROM_DESTINATION' AND t.accountId = :accountId)
+                      OR (p.component = 'FEE' AND t.feeTreatment = 'WITHHELD_FROM_DESTINATION' AND COALESCE(t.counterAccountId, t.accountId) = :accountId)
+                  )
             ), 0) AS outflowPaisa,
             COALESCE((
                 SELECT SUM(t.amountPaisa)
@@ -442,9 +658,74 @@ interface TransactionDao {
     @Query(
         """
         SELECT
+            CAST((p.occurredAtEpochMs + :tzOffsetMs) / 86400000 AS TEXT) AS bucketKey,
+            COALESCE(SUM(CASE WHEN la.bookClass = 'INCOME' THEN -p.signedPaisa ELSE 0 END), 0) AS inflowPaisa,
+            COALESCE(SUM(CASE WHEN la.bookClass = 'EXPENSE' THEN p.signedPaisa ELSE 0 END), 0) AS outflowPaisa
+        FROM postings p
+        INNER JOIN ledger_accounts la ON la.id = p.ledgerAccountId
+        INNER JOIN transactions t ON t.id = p.transactionId
+        WHERE la.bookClass IN ('INCOME', 'EXPENSE')
+          AND t.ledgerState = 'POSTED'
+          AND t.deletedAtEpochMs IS NULL
+          AND t.isSandbox = 0
+          AND p.occurredAtEpochMs >= :startEpochMs
+          AND p.occurredAtEpochMs < :endExclusiveEpochMs
+          AND (
+              :accountId IS NULL
+              OR (p.component != 'FEE' AND t.accountId = :accountId)
+              OR (p.component = 'FEE' AND t.feeTreatment != 'WITHHELD_FROM_DESTINATION' AND t.accountId = :accountId)
+              OR (p.component = 'FEE' AND t.feeTreatment = 'WITHHELD_FROM_DESTINATION' AND COALESCE(t.counterAccountId, t.accountId) = :accountId)
+          )
+        GROUP BY bucketKey
+        ORDER BY bucketKey ASC
+        """,
+    )
+    fun observeDailyFlowBuckets(
+        startEpochMs: Long,
+        endExclusiveEpochMs: Long,
+        tzOffsetMs: Long = 18_000_000L, // Asia/Karachi UTC+5
+        accountId: String? = null,
+    ): Flow<List<FlowBucketRow>>
+
+    @Query(
+        """
+        SELECT
+            strftime('%Y-%m', (p.occurredAtEpochMs + :tzOffsetMs) / 1000, 'unixepoch') AS bucketKey,
+            COALESCE(SUM(CASE WHEN la.bookClass = 'INCOME' THEN -p.signedPaisa ELSE 0 END), 0) AS inflowPaisa,
+            COALESCE(SUM(CASE WHEN la.bookClass = 'EXPENSE' THEN p.signedPaisa ELSE 0 END), 0) AS outflowPaisa
+        FROM postings p
+        INNER JOIN ledger_accounts la ON la.id = p.ledgerAccountId
+        INNER JOIN transactions t ON t.id = p.transactionId
+        WHERE la.bookClass IN ('INCOME', 'EXPENSE')
+          AND t.ledgerState = 'POSTED'
+          AND t.deletedAtEpochMs IS NULL
+          AND t.isSandbox = 0
+          AND p.occurredAtEpochMs >= :startEpochMs
+          AND p.occurredAtEpochMs < :endExclusiveEpochMs
+          AND (
+              :accountId IS NULL
+              OR (p.component != 'FEE' AND t.accountId = :accountId)
+              OR (p.component = 'FEE' AND t.feeTreatment != 'WITHHELD_FROM_DESTINATION' AND t.accountId = :accountId)
+              OR (p.component = 'FEE' AND t.feeTreatment = 'WITHHELD_FROM_DESTINATION' AND COALESCE(t.counterAccountId, t.accountId) = :accountId)
+          )
+        GROUP BY bucketKey
+        ORDER BY bucketKey ASC
+        """,
+    )
+    fun observeMonthlyFlowBuckets(
+        startEpochMs: Long,
+        endExclusiveEpochMs: Long,
+        tzOffsetMs: Long = 18_000_000L,
+        accountId: String? = null,
+    ): Flow<List<FlowBucketRow>>
+
+    @Query(
+        """
+        SELECT
+            COALESCE(p.categoryId, '__uncat__') AS bucketKey,
             p.categoryId AS categoryId,
-            COALESCE(c.name, CASE WHEN p.component = 'FEE' THEN 'Bank Fees & Tax' ELSE 'Uncategorized' END) AS categoryName,
-            COALESCE(c.colorToken, 'amber') AS colorToken,
+            COALESCE(c.name, 'Uncategorized') AS categoryName,
+            COALESCE(c.colorToken, 'slate') AS colorToken,
             COALESCE(c.iconToken, 'tag') AS iconToken,
             SUM(CASE WHEN :bookClass = 'INCOME' THEN -p.signedPaisa ELSE p.signedPaisa END) AS totalPaisa,
             COUNT(DISTINCT p.transactionId) AS txnCount
@@ -456,20 +737,85 @@ interface TransactionDao {
           AND t.ledgerState = 'POSTED'
           AND t.deletedAtEpochMs IS NULL
           AND t.isSandbox = 0
-          AND t.occurredAtEpochMs >= :startEpochMs
-          AND t.occurredAtEpochMs < :endExclusiveEpochMs
-          AND (:accountId IS NULL OR t.accountId = :accountId OR t.counterAccountId = :accountId)
-        GROUP BY COALESCE(p.categoryId, CASE WHEN p.component = 'FEE' THEN '__fee__' ELSE '__uncat__' END)
+          AND p.occurredAtEpochMs >= :startEpochMs
+          AND p.occurredAtEpochMs < :endExclusiveEpochMs
+          AND (
+              :accountId IS NULL
+              OR (p.component != 'FEE' AND t.accountId = :accountId)
+              OR (p.component = 'FEE' AND t.feeTreatment != 'WITHHELD_FROM_DESTINATION' AND t.accountId = :accountId)
+              OR (p.component = 'FEE' AND t.feeTreatment = 'WITHHELD_FROM_DESTINATION' AND COALESCE(t.counterAccountId, t.accountId) = :accountId)
+          )
+        GROUP BY bucketKey
         HAVING totalPaisa > 0
         ORDER BY totalPaisa DESC
         """,
     )
     fun observeCategoryBreakdown(
-        bookClass: String, // EXPENSE or INCOME
+        bookClass: String,
         startEpochMs: Long,
         endExclusiveEpochMs: Long,
         accountId: String? = null,
     ): Flow<List<CategoryTotalRow>>
+
+    @Query(
+        """
+        SELECT
+            LOWER(TRIM(COALESCE(NULLIF(t.merchant, ''), NULLIF(t.note, '')))) AS merchantKey,
+            MAX(TRIM(COALESCE(NULLIF(t.merchant, ''), NULLIF(t.note, '')))) AS displayName,
+            SUM(p.signedPaisa) AS totalPaisa,
+            COUNT(DISTINCT t.id) AS txnCount
+        FROM postings p
+        INNER JOIN ledger_accounts la ON la.id = p.ledgerAccountId
+        INNER JOIN transactions t ON t.id = p.transactionId
+        WHERE la.bookClass = 'EXPENSE'
+          AND p.component = 'PRINCIPAL'
+          AND t.ledgerState = 'POSTED'
+          AND t.deletedAtEpochMs IS NULL
+          AND t.isSandbox = 0
+          AND p.occurredAtEpochMs >= :startEpochMs
+          AND p.occurredAtEpochMs < :endExclusiveEpochMs
+          AND (:accountId IS NULL OR t.accountId = :accountId)
+          AND TRIM(COALESCE(NULLIF(t.merchant, ''), NULLIF(t.note, ''))) != ''
+        GROUP BY merchantKey
+        HAVING totalPaisa > 0
+        ORDER BY totalPaisa DESC
+        LIMIT :limit
+        """,
+    )
+    fun observeTopMerchants(
+        startEpochMs: Long,
+        endExclusiveEpochMs: Long,
+        accountId: String? = null,
+        limit: Int = 5,
+    ): Flow<List<MerchantTotalRow>>
+
+    @Query(
+        """
+        SELECT
+            t.personId AS personId,
+            COALESCE(pe.displayName, t.personName, 'Unknown') AS displayName,
+            SUM(t.amountPaisa) AS totalVolumePaisa,
+            COUNT(t.id) AS txnCount
+        FROM transactions t
+        LEFT JOIN people pe ON pe.id = t.personId
+        WHERE t.personId IS NOT NULL
+          AND t.ledgerState = 'POSTED'
+          AND t.deletedAtEpochMs IS NULL
+          AND t.isSandbox = 0
+          AND t.occurredAtEpochMs >= :startEpochMs
+          AND t.occurredAtEpochMs < :endExclusiveEpochMs
+          AND (:accountId IS NULL OR t.accountId = :accountId)
+        GROUP BY t.personId
+        ORDER BY totalVolumePaisa DESC
+        LIMIT :limit
+        """,
+    )
+    fun observeTopPeople(
+        startEpochMs: Long,
+        endExclusiveEpochMs: Long,
+        accountId: String? = null,
+        limit: Int = 5,
+    ): Flow<List<PersonPeriodSummaryRow>>
 }
 
 @Dao
@@ -486,8 +832,17 @@ interface CaptureDao {
     @Query("SELECT * FROM raw_captured_events WHERE id = :id LIMIT 1")
     suspend fun findById(id: String): RawCapturedEventEntity?
 
-    @Query("SELECT * FROM raw_captured_events WHERE parseStatus IN ('RECEIVED', 'FAILED') ORDER BY capturedAtEpochMs ASC LIMIT :limit")
-    suspend fun findPendingRawEvents(limit: Int = 50): List<RawCapturedEventEntity>
+    @Query(
+        """
+        SELECT * FROM raw_captured_events
+        WHERE parseStatus IN ('RECEIVED', 'FAILED')
+          AND attemptCount < 5
+          AND (nextAttemptAtEpochMs IS NULL OR nextAttemptAtEpochMs <= :nowEpochMs)
+        ORDER BY capturedAtEpochMs ASC
+        LIMIT :limit
+        """,
+    )
+    suspend fun findPendingRawEvents(nowEpochMs: Long, limit: Int = 50): List<RawCapturedEventEntity>
 
     @Query("SELECT * FROM raw_captured_events ORDER BY capturedAtEpochMs DESC LIMIT :limit")
     fun observeRecentRawEvents(limit: Int = 100): Flow<List<RawCapturedEventEntity>>

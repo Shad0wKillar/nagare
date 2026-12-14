@@ -93,5 +93,16 @@ class PostingEngineTest {
         assertThrows(IllegalArgumentException::class.java) {
             PostingEngine.forOutflow("cash", -500L, categoryId = null, system = system)
         }
+        assertThrows(IllegalArgumentException::class.java) {
+            PostingEngine.forInflow("bank", 100_000L, feePaisa = 2_000L, feeTreatment = FeeTreatment.NONE, categoryId = null, system = system)
+        }
+        assertThrows(IllegalStateException::class.java) {
+            PostingEngine.verifyBalanced(
+                listOf(
+                    PostingLine(0, "a", 10_000L, "PKR", pk.nagare.core.model.PostingComponent.PRINCIPAL),
+                    PostingLine(1, "b", -10_000L, "USD", pk.nagare.core.model.PostingComponent.PRINCIPAL),
+                ),
+            )
+        }
     }
 }

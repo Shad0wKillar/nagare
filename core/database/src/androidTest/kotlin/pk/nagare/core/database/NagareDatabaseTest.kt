@@ -161,4 +161,26 @@ class NagareDatabaseTest {
             assertTrue(e.message.orEmpty().contains("unbalanced", ignoreCase = true))
         }
     }
+
+    @Test
+    fun recategorizationSyncsCategoryBreakdownAndReconcileIsIdempotent() = runTest {
+        repo.ensureSeeded()
+        val cashId = repo.observeAccountsWithBalances().first().first { it.kind == AccountKind.CASH.name }.id
+        val t0 = 1_765_700_000_000L
+        val txnId = repo.recordOutflow(cashId, 45_000L, categoryId = "cat_food", note = "Snacks", occurredAtEpochMs = t0 + 1000L)
+
+        val before = repo.observeCategoryBreakdown(BookClass.EXPENSE, t0, t0 + 10_000L).first()
+        assertEquals("cat_food", before.single().categoryId)
+
+        // Recategorize inline to Groceries -> category breakdown MUST update immediately!
+        repo.updateTransactionNote(txnId, note = "Grocery snacks", categoryId = "cat_groceries", updateCategory = true)
+        val after = repo.observeCategoryBreakdown(BookClass.EXPENSE, t0, t0 + 10_000L).first()
+        assertEquals("cat_groceries", after.single().categoryId)
+
+        // Reconciliation idempotency check
+        val rec1 = repo.reconcileAccountBalance(cashId, targetBalancePaisa = 100_000L, commandId = "rec-cmd-1")
+        val rec2 = repo.reconcileAccountBalance(cashId, targetBalancePaisa = 100_000L, commandId = "rec-cmd-1")
+        assertEquals(rec1, rec2)
+        assertEquals(100_000L, repo.observeTotalLiquidPaisa().first())
+    }
 }

@@ -2,14 +2,20 @@ package pk.nagare.core.database.repository
 
 import androidx.room.withTransaction
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import pk.nagare.core.database.NagareDatabase
+import pk.nagare.core.database.dao.AccountLedgerEntryRow
 import pk.nagare.core.database.dao.AccountWithBalanceRow
 import pk.nagare.core.database.dao.CategoryTotalRow
+import pk.nagare.core.database.dao.FlowBucketRow
+import pk.nagare.core.database.dao.MerchantTotalRow
+import pk.nagare.core.database.dao.OpenIouRow
 import pk.nagare.core.database.dao.PeriodFlowTotalsRow
 import pk.nagare.core.database.dao.PersonBalanceRow
+import pk.nagare.core.database.dao.PersonPeriodSummaryRow
 import pk.nagare.core.database.dao.TransactionSummaryRow
 import pk.nagare.core.database.entity.AccountBalanceObservationEntity
 import pk.nagare.core.database.entity.AccountEntity
@@ -42,14 +48,25 @@ import pk.nagare.core.model.TransactionType
 import pk.nagare.core.model.UlidGenerator
 
 @Serializable
+private data class OutboxPostingDto(
+    val lineOrdinal: Int,
+    val ledgerAccountId: String,
+    val signedPaisa: String,
+    val currencyCode: String,
+    val component: String,
+    val categoryId: String?,
+)
+
+@Serializable
 private data class OutboxTransactionSnapshot(
     val id: String,
     val type: String?,
     val entryKind: String,
     val accountId: String,
     val counterAccountId: String?,
-    val amountPaisa: String, // decimal string to stay JS-safe for future Cloudflare Workers
+    val amountPaisa: String,
     val feePaisa: String,
+    val feeTreatment: String,
     val currencyCode: String,
     val categoryId: String?,
     val personId: String?,
@@ -59,12 +76,11 @@ private data class OutboxTransactionSnapshot(
     val occurredAtEpochMs: Long,
     val deletedAtEpochMs: Long?,
     val revision: Long,
+    val postings: List<OutboxPostingDto>,
 )
 
 /**
  * Single atomic command & query boundary for Nagare's double-entry ledger.
- * Every financial write executes inside one Room transaction: validates invariants,
- * generates balanced postings, appends audit revision, and enqueues a SyncOutbox entry.
  */
 class NagareLedgerRepository(
     private val db: NagareDatabase,
@@ -75,17 +91,39 @@ class NagareLedgerRepository(
     private val json = Json { encodeDefaults = true }
 
     fun observeAccountsWithBalances(includeArchived: Boolean = false): Flow<List<AccountWithBalanceRow>> =
-        db.accountDao().observeAccountsWithBalances(includeArchived)
+        db.accountDao().observeAccountsWithBalances(includeArchived).distinctUntilChanged()
 
-    fun observeTotalLiquidPaisa(): Flow<Long> = db.accountDao().observeTotalLiquidPaisa()
+    fun observeTotalLiquidPaisa(includeArchived: Boolean = false): Flow<Long> =
+        db.accountDao().observeTotalLiquidPaisa(includeArchived).distinctUntilChanged()
 
-    fun observeActiveCategories(): Flow<List<CategoryEntity>> = db.categoryDao().observeActiveCategories()
+    fun observeActiveCategories(): Flow<List<CategoryEntity>> =
+        db.categoryDao().observeActiveCategories().distinctUntilChanged()
 
-    fun observeActivePeople(): Flow<List<PersonEntity>> = db.personDao().observeActivePeople()
+    fun observeActivePeople(): Flow<List<PersonEntity>> =
+        db.personDao().observeActivePeople().distinctUntilChanged()
 
-    fun observePeopleBalances(): Flow<List<PersonBalanceRow>> = db.personDao().observePeopleBalances()
+    fun observePeopleBalances(): Flow<List<PersonBalanceRow>> =
+        db.personDao().observePeopleBalances().distinctUntilChanged()
 
-    fun observeNeedsNoteCount(): Flow<Int> = db.transactionDao().observeNeedsNoteCount()
+    fun observeOpenIousWithRemaining(personId: String): Flow<List<OpenIouRow>> =
+        db.transactionDao().observeOpenIousWithRemaining(personId).distinctUntilChanged()
+
+    fun observeNeedsNoteCount(): Flow<Int> =
+        db.transactionDao().observeNeedsNoteCount().distinctUntilChanged()
+
+    fun observeLatestNeedsNoteTransaction(): Flow<TransactionSummaryRow?> =
+        db.transactionDao().observeLatestNeedsNoteTransaction().distinctUntilChanged()
+
+    fun observeAccountBalanceBefore(ledgerAccountId: String, beforeEpochMs: Long): Flow<Long> =
+        db.accountDao().observeAccountBalanceBefore(ledgerAccountId, beforeEpochMs).distinctUntilChanged()
+
+    fun observeAccountLedgerEntries(
+        ledgerAccountId: String,
+        startEpochMs: Long? = null,
+        endExclusiveEpochMs: Long? = null,
+    ): Flow<List<AccountLedgerEntryRow>> =
+        db.transactionDao().observeAccountLedgerEntries(ledgerAccountId, startEpochMs, endExclusiveEpochMs)
+            .distinctUntilChanged()
 
     fun observeTransactions(
         accountId: String? = null,
@@ -93,6 +131,7 @@ class NagareLedgerRepository(
         categoryId: String? = null,
         personId: String? = null,
         needsNoteOnly: Boolean = false,
+        includeAdjustments: Boolean = false,
         startEpochMs: Long? = null,
         endExclusiveEpochMs: Long? = null,
         searchQuery: String? = null,
@@ -103,11 +142,12 @@ class NagareLedgerRepository(
         categoryId = categoryId,
         personId = personId,
         needsNoteOnly = needsNoteOnly,
+        includeAdjustments = includeAdjustments,
         startEpochMs = startEpochMs,
         endExclusiveEpochMs = endExclusiveEpochMs,
-        searchQuery = searchQuery,
+        escapedSearchQuery = searchQuery?.trim()?.takeIf { it.isNotEmpty() }?.let(::escapeLike),
         limit = limit,
-    )
+    ).distinctUntilChanged()
 
     fun observePeriodFlowTotals(
         startEpochMs: Long,
@@ -117,7 +157,27 @@ class NagareLedgerRepository(
         startEpochMs = startEpochMs,
         endExclusiveEpochMs = endExclusiveEpochMs,
         accountId = accountId,
-    )
+    ).distinctUntilChanged()
+
+    fun observeDailyFlowBuckets(
+        startEpochMs: Long,
+        endExclusiveEpochMs: Long,
+        accountId: String? = null,
+    ): Flow<List<FlowBucketRow>> = db.transactionDao().observeDailyFlowBuckets(
+        startEpochMs = startEpochMs,
+        endExclusiveEpochMs = endExclusiveEpochMs,
+        accountId = accountId,
+    ).distinctUntilChanged()
+
+    fun observeMonthlyFlowBuckets(
+        startEpochMs: Long,
+        endExclusiveEpochMs: Long,
+        accountId: String? = null,
+    ): Flow<List<FlowBucketRow>> = db.transactionDao().observeMonthlyFlowBuckets(
+        startEpochMs = startEpochMs,
+        endExclusiveEpochMs = endExclusiveEpochMs,
+        accountId = accountId,
+    ).distinctUntilChanged()
 
     fun observeCategoryBreakdown(
         bookClass: BookClass,
@@ -129,11 +189,37 @@ class NagareLedgerRepository(
         startEpochMs = startEpochMs,
         endExclusiveEpochMs = endExclusiveEpochMs,
         accountId = accountId,
-    )
+    ).distinctUntilChanged()
 
-    /**
-     * Idempotently ensures system ledger roots, starter categories, and starter Pakistani accounts exist.
-     */
+    fun observeTopMerchants(
+        startEpochMs: Long,
+        endExclusiveEpochMs: Long,
+        accountId: String? = null,
+        limit: Int = 5,
+    ): Flow<List<MerchantTotalRow>> = db.transactionDao().observeTopMerchants(
+        startEpochMs = startEpochMs,
+        endExclusiveEpochMs = endExclusiveEpochMs,
+        accountId = accountId,
+        limit = limit,
+    ).distinctUntilChanged()
+
+    fun observeTopPeople(
+        startEpochMs: Long,
+        endExclusiveEpochMs: Long,
+        accountId: String? = null,
+        limit: Int = 5,
+    ): Flow<List<PersonPeriodSummaryRow>> = db.transactionDao().observeTopPeople(
+        startEpochMs = startEpochMs,
+        endExclusiveEpochMs = endExclusiveEpochMs,
+        accountId = accountId,
+        limit = limit,
+    ).distinctUntilChanged()
+
+    suspend fun findTransactionById(id: String): TransactionEntity? = db.transactionDao().findById(id)
+
+    suspend fun findTransactionByExternalRef(scope: String, refId: String): TransactionEntity? =
+        db.transactionDao().findByExternalRef(scope, refId)
+
     suspend fun ensureSeeded() {
         db.withTransaction {
             val now = clock.nowEpochMs()
@@ -148,7 +234,7 @@ class NagareLedgerRepository(
                     CategoryEntity("cat_mobile", "Mobile & Internet", null, CategoryKind.EXPENSE.name, "cyan", "phone_android", 5, false, now, now, null, 1L, deviceId),
                     CategoryEntity("cat_shopping", "Shopping", null, CategoryKind.EXPENSE.name, "violet", "shopping_bag", 6, false, now, now, null, 1L, deviceId),
                     CategoryEntity("cat_health", "Health", null, CategoryKind.EXPENSE.name, "teal", "medical_services", 7, false, now, now, null, 1L, deviceId),
-                    CategoryEntity("cat_fees", "Bank Fees & Tax", null, CategoryKind.EXPENSE.name, "amber", "receipt", 8, false, now, now, null, 1L, deviceId),
+                    CategoryEntity(PostingEngine.FEE_CATEGORY_ID, "Bank Fees & Tax", null, CategoryKind.EXPENSE.name, "amber", "receipt", 8, false, now, now, null, 1L, deviceId),
                     CategoryEntity("cat_other_exp", "Other Expense", null, CategoryKind.EXPENSE.name, "slate", "category", 9, false, now, now, null, 1L, deviceId),
                     CategoryEntity("cat_salary", "Salary", null, CategoryKind.INCOME.name, "emerald", "payments", 10, false, now, now, null, 1L, deviceId),
                     CategoryEntity("cat_freelance", "Freelance & Work", null, CategoryKind.INCOME.name, "cyan", "work", 11, false, now, now, null, 1L, deviceId),
@@ -157,7 +243,7 @@ class NagareLedgerRepository(
                 db.categoryDao().insertAll(starterCategories)
             }
 
-            if (db.accountDao().countActive() == 0) {
+            if (db.accountDao().countAllNotDeleted() == 0) {
                 createAccountInternal(
                     name = "Cash",
                     kind = AccountKind.CASH,
@@ -201,7 +287,7 @@ class NagareLedgerRepository(
     ): String = db.withTransaction {
         require(name.isNotBlank()) { "Account name cannot be blank" }
         val now = clock.nowEpochMs()
-        val sortOrder = db.accountDao().countActive()
+        val sortOrder = db.accountDao().countAllNotDeleted()
         createAccountInternal(
             name = name.trim(),
             kind = kind,
@@ -212,6 +298,41 @@ class NagareLedgerRepository(
             iconToken = iconToken,
             sortOrder = sortOrder,
             now = now,
+        )
+    }
+
+    suspend fun updateAccount(
+        accountId: String,
+        name: String,
+        institutionCode: String? = null,
+        maskedIdentifier: String? = null,
+        colorToken: String? = null,
+    ) = db.withTransaction {
+        require(name.isNotBlank()) { "Account name cannot be blank" }
+        val account = requireNotNull(db.accountDao().findById(accountId)) { "Account not found: $accountId" }
+        val ledgerAccount = requireNotNull(db.ledgerAccountDao().findById(account.ledgerAccountId))
+        val now = clock.nowEpochMs()
+        val trimmedName = name.trim()
+        db.ledgerAccountDao().update(
+            ledgerAccount.copy(name = trimmedName, updatedAtEpochMs = now, revision = ledgerAccount.revision + 1L),
+        )
+        db.accountDao().update(
+            account.copy(
+                name = trimmedName,
+                institutionCode = institutionCode?.trim()?.takeIf { it.isNotEmpty() },
+                maskedIdentifier = maskedIdentifier?.trim()?.takeIf { it.isNotEmpty() },
+                colorToken = colorToken ?: account.colorToken,
+                updatedAtEpochMs = now,
+                revision = account.revision + 1L,
+            ),
+        )
+    }
+
+    suspend fun setAccountArchived(accountId: String, archived: Boolean) = db.withTransaction {
+        val account = requireNotNull(db.accountDao().findById(accountId)) { "Account not found: $accountId" }
+        val now = clock.nowEpochMs()
+        db.accountDao().update(
+            account.copy(isArchived = archived, updatedAtEpochMs = now, revision = account.revision + 1L),
         )
     }
 
@@ -328,7 +449,7 @@ class NagareLedgerRepository(
         accountId: String,
         amountPaisa: Long,
         feePaisa: Long = 0L,
-        feeTreatment: FeeTreatment = FeeTreatment.NONE,
+        feeTreatment: FeeTreatment = if (feePaisa > 0L) FeeTreatment.WITHHELD_FROM_DESTINATION else FeeTreatment.NONE,
         categoryId: String? = null,
         personId: String? = null,
         merchant: String? = null,
@@ -390,6 +511,7 @@ class NagareLedgerRepository(
         toAccountId: String,
         amountPaisa: Long,
         feePaisa: Long = 0L,
+        feeTreatment: FeeTreatment = if (feePaisa > 0L) FeeTreatment.ADDED_TO_SOURCE else FeeTreatment.NONE,
         note: String? = null,
         needsNote: Boolean = false,
         source: TransactionSource = TransactionSource.MANUAL,
@@ -412,6 +534,7 @@ class NagareLedgerRepository(
             destAccountLedgerId = toAccount.ledgerAccountId,
             amountPaisa = amountPaisa,
             feePaisa = feePaisa,
+            feeTreatment = feeTreatment,
             system = system,
             currencyCode = fromAccount.currencyCode,
         )
@@ -423,7 +546,7 @@ class NagareLedgerRepository(
             counterAccountId = toAccount.id,
             amountPaisa = amountPaisa,
             feePaisa = feePaisa,
-            feeTreatment = if (feePaisa > 0L) FeeTreatment.ADDED_TO_SOURCE else FeeTreatment.NONE,
+            feeTreatment = feeTreatment,
             currencyCode = fromAccount.currencyCode,
             categoryId = null,
             personId = null,
@@ -450,6 +573,10 @@ class NagareLedgerRepository(
         theyOweMe: Boolean,
         feePaisa: Long = 0L,
         note: String? = null,
+        source: TransactionSource = TransactionSource.MANUAL,
+        rawMessageId: String? = null,
+        externalRefScope: String? = null,
+        externalRefId: String? = null,
         occurredAtEpochMs: Long = clock.nowEpochMs(),
         commandId: String = idGenerator.nextId(),
     ): String = db.withTransaction {
@@ -469,6 +596,7 @@ class NagareLedgerRepository(
                 currencyCode = account.currencyCode,
             )
         } else {
+            require(feePaisa == 0L) { "Borrowed IOU cannot carry an outgoing fee" }
             PostingEngine.forIouReceived(
                 destAccountLedgerId = account.ledgerAccountId,
                 personPayableLedgerId = person.payableLedgerAccountId,
@@ -492,10 +620,10 @@ class NagareLedgerRepository(
             merchant = null,
             note = note?.trim()?.takeIf { it.isNotEmpty() },
             needsNote = false,
-            source = TransactionSource.MANUAL,
-            rawMessageId = null,
-            externalRefScope = null,
-            externalRefId = null,
+            source = source,
+            rawMessageId = rawMessageId,
+            externalRefScope = externalRefScope,
+            externalRefId = externalRefId,
             occurredAtEpochMs = occurredAtEpochMs,
             commandId = commandId,
             isSandbox = false,
@@ -504,10 +632,6 @@ class NagareLedgerRepository(
         )
     }
 
-    /**
-     * Settles open IOU principal FIFO against originating IOUs, enforcing that
-     * settlements never exceed outstanding principal.
-     */
     suspend fun recordIouSettlement(
         accountId: String,
         personId: String,
@@ -515,10 +639,20 @@ class NagareLedgerRepository(
         receivingRepayment: Boolean,
         feePaisa: Long = 0L,
         note: String? = null,
+        source: TransactionSource = TransactionSource.MANUAL,
+        rawMessageId: String? = null,
+        externalRefScope: String? = null,
+        externalRefId: String? = null,
         occurredAtEpochMs: Long = clock.nowEpochMs(),
         commandId: String = idGenerator.nextId(),
     ): String = db.withTransaction {
+        require(amountPaisa > 0L) { "Settlement amount must be positive: $amountPaisa" }
+        require(feePaisa >= 0L) { "Fee must be non-negative: $feePaisa" }
+        if (receivingRepayment) {
+            require(feePaisa == 0L) { "Incoming IOU repayment cannot carry an outgoing fee" }
+        }
         db.transactionDao().findByCommandId(commandId)?.let { return@withTransaction it.id }
+
         val now = clock.nowEpochMs()
         val system = ensureSystemLedgerIds(now)
         val account = requireNotNull(db.accountDao().findById(accountId)) { "Account not found: $accountId" }
@@ -548,7 +682,7 @@ class NagareLedgerRepository(
             personLedgerId = personLedgerId,
             amountPaisa = amountPaisa,
             receivingRepayment = receivingRepayment,
-            feePaisa = if (receivingRepayment) 0L else feePaisa,
+            feePaisa = feePaisa,
             system = system,
             currencyCode = account.currencyCode,
         )
@@ -559,7 +693,7 @@ class NagareLedgerRepository(
             accountId = account.id,
             counterAccountId = null,
             amountPaisa = amountPaisa,
-            feePaisa = if (receivingRepayment) 0L else feePaisa,
+            feePaisa = feePaisa,
             feeTreatment = if (!receivingRepayment && feePaisa > 0L) FeeTreatment.ADDED_TO_SOURCE else FeeTreatment.NONE,
             currencyCode = account.currencyCode,
             categoryId = null,
@@ -568,10 +702,10 @@ class NagareLedgerRepository(
             merchant = null,
             note = note?.trim()?.takeIf { it.isNotEmpty() } ?: "Settlement with ${person.displayName}",
             needsNote = false,
-            source = TransactionSource.MANUAL,
-            rawMessageId = null,
-            externalRefScope = null,
-            externalRefId = null,
+            source = source,
+            rawMessageId = rawMessageId,
+            externalRefScope = externalRefScope,
+            externalRefId = externalRefId,
             occurredAtEpochMs = occurredAtEpochMs,
             commandId = commandId,
             isSandbox = false,
@@ -592,37 +726,54 @@ class NagareLedgerRepository(
     }
 
     /**
-     * Updates note/category metadata without touching balances or postings.
+     * Atomically updates note and/or category on a posted transaction.
+     * When category changes, transitions POSTED -> DRAFT -> updates principal posting category -> POSTED
+     * inside one transaction so Insights charts and Ledger stay 100% in sync.
      */
     suspend fun updateTransactionNote(
         transactionId: String,
         note: String?,
         categoryId: String? = null,
+        updateCategory: Boolean = categoryId != null,
         clearNeedsNote: Boolean = true,
     ) = db.withTransaction {
         val existing = requireNotNull(db.transactionDao().findById(transactionId)) {
             "Transaction not found: $transactionId"
         }
         val now = clock.nowEpochMs()
+        val resolvedCategoryId = if (updateCategory) categoryId else existing.categoryId
+        val categoryChanged = resolvedCategoryId != existing.categoryId
+
         val updated = existing.copy(
             note = note?.trim()?.takeIf { it.isNotEmpty() },
-            categoryId = categoryId ?: existing.categoryId,
+            categoryId = resolvedCategoryId,
             needsNote = if (clearNeedsNote) false else existing.needsNote,
             updatedAtEpochMs = now,
             revision = existing.revision + 1L,
         )
-        db.transactionDao().updateTransaction(updated)
+
+        if (categoryChanged) {
+            // Briefly transition to DRAFT inside the same atomic transaction so SQLite immutability trigger allows updating posting category
+            db.transactionDao().updateTransaction(updated.copy(ledgerState = LedgerState.DRAFT.name))
+            db.transactionDao().updatePrincipalPostingCategory(transactionId, resolvedCategoryId)
+            db.transactionDao().updateTransaction(updated.copy(ledgerState = LedgerState.POSTED.name))
+        } else {
+            db.transactionDao().updateTransaction(updated)
+        }
         recordRevisionAndOutbox(updated, action = "UPDATE_NOTE", actorSource = TransactionSource.MANUAL.name, now = now)
     }
 
-    /**
-     * Soft-deletes a transaction while preserving balanced postings & audit history (supports 4s Undo).
-     */
     suspend fun softDeleteTransaction(transactionId: String) = db.withTransaction {
         val existing = requireNotNull(db.transactionDao().findById(transactionId)) {
             "Transaction not found: $transactionId"
         }
         if (existing.deletedAtEpochMs != null) return@withTransaction
+        if (existing.type == TransactionType.IOU_GIVEN.name || existing.type == TransactionType.IOU_RECEIVED.name) {
+            val settled = db.transactionDao().getAllocatedIouPrincipalPaisa(existing.id)
+            require(settled == 0L) {
+                "Cannot delete an IOU that already has active settlements ($settled paisa settled)"
+            }
+        }
         val now = clock.nowEpochMs()
         val updated = existing.copy(
             deletedAtEpochMs = now,
@@ -638,6 +789,19 @@ class NagareLedgerRepository(
             "Transaction not found: $transactionId"
         }
         if (existing.deletedAtEpochMs == null) return@withTransaction
+        if (existing.type == TransactionType.IOU_SETTLEMENT.name) {
+            val allocations = db.transactionDao().findIouAllocationsForSettlement(existing.id)
+            for (alloc in allocations) {
+                val origin = requireNotNull(db.transactionDao().findById(alloc.originTransactionId))
+                require(origin.deletedAtEpochMs == null) {
+                    "Cannot restore settlement whose originating IOU is deleted"
+                }
+                val currentlySettled = db.transactionDao().getAllocatedIouPrincipalPaisa(origin.id)
+                require(currentlySettled + alloc.allocatedPrincipalPaisa <= origin.amountPaisa) {
+                    "Restoring settlement would over-settle originating IOU"
+                }
+            }
+        }
         val now = clock.nowEpochMs()
         val updated = existing.copy(
             deletedAtEpochMs = null,
@@ -648,9 +812,6 @@ class NagareLedgerRepository(
         recordRevisionAndOutbox(updated, action = "RESTORE", actorSource = TransactionSource.MANUAL.name, now = now)
     }
 
-    /**
-     * Records a bank-reported balance from SMS and caches the newest observation on the account.
-     */
     suspend fun recordBankBalanceObservation(
         accountId: String,
         reportedBalancePaisa: Long,
@@ -673,7 +834,6 @@ class NagareLedgerRepository(
                 source = source,
             ),
         )
-        // Delayed/out-of-order SMS must not overwrite a newer balance report
         val latestTime = account.lastBankReportedBalanceAtEpochMs ?: Long.MIN_VALUE
         if (effectiveAtEpochMs >= latestTime) {
             db.accountDao().update(
@@ -690,22 +850,22 @@ class NagareLedgerRepository(
         }
     }
 
-    /**
-     * Reconciles an account to a target balance by posting a balanced ADJUSTMENT journal.
-     */
     suspend fun reconcileAccountBalance(
         accountId: String,
         targetBalancePaisa: Long,
         note: String = "Balance reconciliation adjustment",
         commandId: String = idGenerator.nextId(),
     ): String? = db.withTransaction {
+        // Check idempotency BEFORE computing delta
+        db.transactionDao().findByCommandId(commandId)?.let { return@withTransaction it.id }
+
+        val account = requireNotNull(db.accountDao().findById(accountId)) { "Account not found: $accountId" }
         val current = db.accountDao().getAccountBalancePaisa(accountId)
         val delta = Math.subtractExact(targetBalancePaisa, current)
         if (delta == 0L) return@withTransaction null
 
         val now = clock.nowEpochMs()
         val system = ensureSystemLedgerIds(now)
-        val account = requireNotNull(db.accountDao().findById(accountId)) { "Account not found: $accountId" }
         val postings = PostingEngine.forBalanceAdjustment(
             accountLedgerId = account.ledgerAccountId,
             signedAccountDeltaPaisa = delta,
@@ -767,7 +927,6 @@ class NagareLedgerRepository(
             ),
         )
 
-        var openingTxnId: String? = null
         db.accountDao().insert(
             AccountEntity(
                 id = accountId,
@@ -797,7 +956,7 @@ class NagareLedgerRepository(
                 system = system,
                 currencyCode = Money.DEFAULT_CURRENCY,
             )
-            openingTxnId = persistPostedJournal(
+            val openingTxnId = persistPostedJournal(
                 type = null,
                 entryKind = EntryKind.OPENING,
                 accountId = accountId,
@@ -881,7 +1040,6 @@ class NagareLedgerRepository(
         now: Long,
     ): String {
         val txnId = idGenerator.nextId()
-        // 1. Insert DRAFT header (enforced by SQLite trigger)
         val draft = TransactionEntity(
             id = txnId,
             type = type?.name,
@@ -912,7 +1070,6 @@ class NagareLedgerRepository(
         )
         db.transactionDao().insertTransaction(draft)
 
-        // 2. Insert balanced posting lines
         db.transactionDao().insertPostings(
             postings.map { line ->
                 PostingEntity(
@@ -928,11 +1085,9 @@ class NagareLedgerRepository(
             },
         )
 
-        // 3. Transition DRAFT -> POSTED (verified by SQLite balance trigger!)
         val posted = draft.copy(ledgerState = LedgerState.POSTED.name)
         db.transactionDao().updateTransaction(posted)
 
-        // 4. Append audit revision & persistent SyncOutbox mutation in same transaction
         if (!isSandbox) {
             recordRevisionAndOutbox(posted, action = "CREATE", actorSource = source.name, now = now)
         }
@@ -945,6 +1100,16 @@ class NagareLedgerRepository(
         actorSource: String,
         now: Long,
     ) {
+        val postings = db.transactionDao().findPostingsForTransaction(txn.id).map { p ->
+            OutboxPostingDto(
+                lineOrdinal = p.lineOrdinal,
+                ledgerAccountId = p.ledgerAccountId,
+                signedPaisa = p.signedPaisa.toString(),
+                currencyCode = p.currencyCode,
+                component = p.component,
+                categoryId = p.categoryId,
+            )
+        }
         val payload = json.encodeToString(
             OutboxTransactionSnapshot(
                 id = txn.id,
@@ -954,6 +1119,7 @@ class NagareLedgerRepository(
                 counterAccountId = txn.counterAccountId,
                 amountPaisa = txn.amountPaisa.toString(),
                 feePaisa = txn.feePaisa.toString(),
+                feeTreatment = txn.feeTreatment,
                 currencyCode = txn.currencyCode,
                 categoryId = txn.categoryId,
                 personId = txn.personId,
@@ -963,6 +1129,7 @@ class NagareLedgerRepository(
                 occurredAtEpochMs = txn.occurredAtEpochMs,
                 deletedAtEpochMs = txn.deletedAtEpochMs,
                 revision = txn.revision,
+                postings = postings,
             ),
         )
         db.transactionDao().insertRevision(
@@ -990,4 +1157,7 @@ class NagareLedgerRepository(
             ),
         )
     }
+
+    private fun escapeLike(raw: String): String =
+        raw.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 }

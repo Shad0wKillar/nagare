@@ -78,6 +78,7 @@ abstract class NagareDatabase : RoomDatabase() {
                 NagareDatabase::class.java,
                 DatabaseModuleInfo.DB_NAME,
             )
+                .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
                 .addCallback(TriggerCallback)
                 .build()
 

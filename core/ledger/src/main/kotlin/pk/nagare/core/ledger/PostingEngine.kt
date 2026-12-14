@@ -33,7 +33,7 @@ data class SystemLedgerIds(
 
 /**
  * Pure deterministic double-entry posting engine.
- * Every generated journal is guaranteed to sum to 0 within its currency.
+ * Every generated journal is guaranteed to sum to 0 within EVERY currency.
  */
 object PostingEngine {
 
@@ -47,24 +47,32 @@ object PostingEngine {
         currencyCode: String = Money.DEFAULT_CURRENCY,
     ): List<PostingLine> {
         validatePrincipalAndFee(amountPaisa, feePaisa)
-        val lines = mutableListOf<PostingLine>()
-        if (feePaisa > 0L && feeTreatment == FeeTreatment.WITHHELD_FROM_DESTINATION) {
-            require(amountPaisa > feePaisa) {
-                "Withheld fee ($feePaisa) must be strictly less than gross inflow ($amountPaisa)"
+        if (feePaisa > 0L) {
+            require(feeTreatment != FeeTreatment.NONE) {
+                "Positive inflow fee ($feePaisa) requires an explicit FeeTreatment (WITHHELD_FROM_DESTINATION or ADDED_TO_SOURCE)"
             }
-            val netDest = Math.subtractExact(amountPaisa, feePaisa)
-            lines += PostingLine(0, destAccountLedgerId, netDest, currencyCode, PostingComponent.PRINCIPAL)
-            lines += PostingLine(1, system.feesExpenseLedgerId, feePaisa, currencyCode, PostingComponent.FEE)
-            lines += PostingLine(2, system.incomeLedgerId, -amountPaisa, currencyCode, PostingComponent.PRINCIPAL, categoryId)
-        } else if (feePaisa > 0L && feeTreatment == FeeTreatment.ADDED_TO_SOURCE) {
-            // Destination receives full principal, fee charged separately to destination
-            lines += PostingLine(0, destAccountLedgerId, amountPaisa, currencyCode, PostingComponent.PRINCIPAL)
-            lines += PostingLine(1, system.incomeLedgerId, -amountPaisa, currencyCode, PostingComponent.PRINCIPAL, categoryId)
-            lines += PostingLine(2, system.feesExpenseLedgerId, feePaisa, currencyCode, PostingComponent.FEE)
-            lines += PostingLine(3, destAccountLedgerId, -feePaisa, currencyCode, PostingComponent.FEE)
-        } else {
-            lines += PostingLine(0, destAccountLedgerId, amountPaisa, currencyCode, PostingComponent.PRINCIPAL)
-            lines += PostingLine(1, system.incomeLedgerId, -amountPaisa, currencyCode, PostingComponent.PRINCIPAL, categoryId)
+        }
+        val lines = mutableListOf<PostingLine>()
+        when {
+            feePaisa > 0L && feeTreatment == FeeTreatment.WITHHELD_FROM_DESTINATION -> {
+                require(amountPaisa > feePaisa) {
+                    "Withheld fee ($feePaisa) must be strictly less than gross inflow ($amountPaisa)"
+                }
+                val netDest = Math.subtractExact(amountPaisa, feePaisa)
+                lines += PostingLine(0, destAccountLedgerId, netDest, currencyCode, PostingComponent.PRINCIPAL)
+                lines += PostingLine(1, system.feesExpenseLedgerId, feePaisa, currencyCode, PostingComponent.FEE, FEE_CATEGORY_ID)
+                lines += PostingLine(2, system.incomeLedgerId, -amountPaisa, currencyCode, PostingComponent.PRINCIPAL, categoryId)
+            }
+            feePaisa > 0L && feeTreatment == FeeTreatment.ADDED_TO_SOURCE -> {
+                lines += PostingLine(0, destAccountLedgerId, amountPaisa, currencyCode, PostingComponent.PRINCIPAL)
+                lines += PostingLine(1, system.incomeLedgerId, -amountPaisa, currencyCode, PostingComponent.PRINCIPAL, categoryId)
+                lines += PostingLine(2, system.feesExpenseLedgerId, feePaisa, currencyCode, PostingComponent.FEE, FEE_CATEGORY_ID)
+                lines += PostingLine(3, destAccountLedgerId, -feePaisa, currencyCode, PostingComponent.FEE)
+            }
+            else -> {
+                lines += PostingLine(0, destAccountLedgerId, amountPaisa, currencyCode, PostingComponent.PRINCIPAL)
+                lines += PostingLine(1, system.incomeLedgerId, -amountPaisa, currencyCode, PostingComponent.PRINCIPAL, categoryId)
+            }
         }
         return verifyBalanced(lines)
     }
@@ -79,11 +87,11 @@ object PostingEngine {
     ): List<PostingLine> {
         validatePrincipalAndFee(amountPaisa, feePaisa)
         val totalOut = Math.addExact(amountPaisa, feePaisa)
-        Money(totalOut, currencyCode) // bounds check
+        Money(totalOut, currencyCode)
         val lines = mutableListOf<PostingLine>()
         lines += PostingLine(0, system.expenseLedgerId, amountPaisa, currencyCode, PostingComponent.PRINCIPAL, categoryId)
         if (feePaisa > 0L) {
-            lines += PostingLine(1, system.feesExpenseLedgerId, feePaisa, currencyCode, PostingComponent.FEE)
+            lines += PostingLine(1, system.feesExpenseLedgerId, feePaisa, currencyCode, PostingComponent.FEE, FEE_CATEGORY_ID)
             lines += PostingLine(2, sourceAccountLedgerId, -totalOut, currencyCode, PostingComponent.PRINCIPAL)
         } else {
             lines += PostingLine(1, sourceAccountLedgerId, -totalOut, currencyCode, PostingComponent.PRINCIPAL)
@@ -91,10 +99,6 @@ object PostingEngine {
         return verifyBalanced(lines)
     }
 
-    /**
-     * Covers Bank -> JazzCash, ATM Bank -> Cash, Wallet -> Bank, and Credit Card bill payment.
-     * Principal is 100% neutral on income/expense; only an explicit fee counts as spending.
-     */
     fun forTransfer(
         sourceAccountLedgerId: String,
         destAccountLedgerId: String,
@@ -108,6 +112,11 @@ object PostingEngine {
             "Transfer source and destination accounts must differ"
         }
         validatePrincipalAndFee(amountPaisa, feePaisa)
+        if (feePaisa > 0L) {
+            require(feeTreatment != FeeTreatment.NONE) {
+                "Positive transfer fee requires explicit FeeTreatment"
+            }
+        }
         val lines = mutableListOf<PostingLine>()
         when {
             feePaisa == 0L -> {
@@ -120,24 +129,20 @@ object PostingEngine {
                 }
                 val netDest = Math.subtractExact(amountPaisa, feePaisa)
                 lines += PostingLine(0, destAccountLedgerId, netDest, currencyCode, PostingComponent.PRINCIPAL)
-                lines += PostingLine(1, system.feesExpenseLedgerId, feePaisa, currencyCode, PostingComponent.FEE)
+                lines += PostingLine(1, system.feesExpenseLedgerId, feePaisa, currencyCode, PostingComponent.FEE, FEE_CATEGORY_ID)
                 lines += PostingLine(2, sourceAccountLedgerId, -amountPaisa, currencyCode, PostingComponent.PRINCIPAL)
             }
             else -> {
                 val totalSource = Math.addExact(amountPaisa, feePaisa)
                 Money(totalSource, currencyCode)
                 lines += PostingLine(0, destAccountLedgerId, amountPaisa, currencyCode, PostingComponent.PRINCIPAL)
-                lines += PostingLine(1, system.feesExpenseLedgerId, feePaisa, currencyCode, PostingComponent.FEE)
+                lines += PostingLine(1, system.feesExpenseLedgerId, feePaisa, currencyCode, PostingComponent.FEE, FEE_CATEGORY_ID)
                 lines += PostingLine(2, sourceAccountLedgerId, -totalSource, currencyCode, PostingComponent.PRINCIPAL)
             }
         }
         return verifyBalanced(lines)
     }
 
-    /**
-     * You lent money to (or paid on behalf of) a person: Debit Person Receivable, Credit Account.
-     * Principal is NOT an expense; optional transfer fee is booked to fees expense.
-     */
     fun forIouGiven(
         sourceAccountLedgerId: String,
         personReceivableLedgerId: String,
@@ -152,7 +157,7 @@ object PostingEngine {
         val lines = mutableListOf<PostingLine>()
         lines += PostingLine(0, personReceivableLedgerId, amountPaisa, currencyCode, PostingComponent.PRINCIPAL)
         if (feePaisa > 0L) {
-            lines += PostingLine(1, system.feesExpenseLedgerId, feePaisa, currencyCode, PostingComponent.FEE)
+            lines += PostingLine(1, system.feesExpenseLedgerId, feePaisa, currencyCode, PostingComponent.FEE, FEE_CATEGORY_ID)
             lines += PostingLine(2, sourceAccountLedgerId, -totalSource, currencyCode, PostingComponent.PRINCIPAL)
         } else {
             lines += PostingLine(1, sourceAccountLedgerId, -totalSource, currencyCode, PostingComponent.PRINCIPAL)
@@ -160,10 +165,6 @@ object PostingEngine {
         return verifyBalanced(lines)
     }
 
-    /**
-     * You borrowed money from a person: Debit Account, Credit Person Payable.
-     * Principal is NOT income.
-     */
     fun forIouReceived(
         destAccountLedgerId: String,
         personPayableLedgerId: String,
@@ -179,11 +180,6 @@ object PostingEngine {
         )
     }
 
-    /**
-     * Settlement of an open IOU:
-     * - [receivingRepayment] = true: person pays you back -> Debit Account, Credit Person Receivable.
-     * - [receivingRepayment] = false: you pay person back -> Debit Person Payable, Debit Fee (optional), Credit Account.
-     */
     fun forIouSettlement(
         accountLedgerId: String,
         personLedgerId: String,
@@ -194,6 +190,9 @@ object PostingEngine {
         currencyCode: String = Money.DEFAULT_CURRENCY,
     ): List<PostingLine> {
         validatePrincipalAndFee(amountPaisa, feePaisa)
+        if (receivingRepayment) {
+            require(feePaisa == 0L) { "Incoming IOU repayment cannot carry an outgoing fee" }
+        }
         val lines = mutableListOf<PostingLine>()
         if (receivingRepayment) {
             lines += PostingLine(0, accountLedgerId, amountPaisa, currencyCode, PostingComponent.PRINCIPAL)
@@ -203,7 +202,7 @@ object PostingEngine {
             Money(totalOut, currencyCode)
             lines += PostingLine(0, personLedgerId, amountPaisa, currencyCode, PostingComponent.PRINCIPAL)
             if (feePaisa > 0L) {
-                lines += PostingLine(1, system.feesExpenseLedgerId, feePaisa, currencyCode, PostingComponent.FEE)
+                lines += PostingLine(1, system.feesExpenseLedgerId, feePaisa, currencyCode, PostingComponent.FEE, FEE_CATEGORY_ID)
                 lines += PostingLine(2, accountLedgerId, -totalOut, currencyCode, PostingComponent.PRINCIPAL)
             } else {
                 lines += PostingLine(1, accountLedgerId, -totalOut, currencyCode, PostingComponent.PRINCIPAL)
@@ -212,11 +211,6 @@ object PostingEngine {
         return verifyBalanced(lines)
     }
 
-    /**
-     * Opening balance journal for a new account.
-     * For ASSET: positive opening -> Debit Asset, Credit Opening Equity.
-     * For LIABILITY (e.g., credit card debt): positive owed -> Debit Opening Equity, Credit Liability.
-     */
     fun forOpeningBalance(
         accountLedgerId: String,
         bookClass: BookClass,
@@ -239,9 +233,6 @@ object PostingEngine {
         )
     }
 
-    /**
-     * Balance reconciliation adjustment (signedAccountDelta > 0 increases account, < 0 decreases account).
-     */
     fun forBalanceAdjustment(
         accountLedgerId: String,
         signedAccountDeltaPaisa: Long,
@@ -260,11 +251,14 @@ object PostingEngine {
 
     fun verifyBalanced(lines: List<PostingLine>): List<PostingLine> {
         require(lines.size >= 2) { "A journal must have at least 2 posting lines" }
-        var sum = 0L
+        val sumsByCurrency = mutableMapOf<String, Long>()
         for (line in lines) {
-            sum = Math.addExact(sum, line.signedPaisa)
+            val prev = sumsByCurrency[line.currencyCode] ?: 0L
+            sumsByCurrency[line.currencyCode] = Math.addExact(prev, line.signedPaisa)
         }
-        check(sum == 0L) { "Unbalanced journal detected! Sum=$sum paisa across $lines" }
+        for ((currency, sum) in sumsByCurrency) {
+            check(sum == 0L) { "Unbalanced journal for currency $currency! Sum=$sum paisa across $lines" }
+        }
         return lines
     }
 
@@ -274,4 +268,6 @@ object PostingEngine {
         Money(amountPaisa)
         if (feePaisa > 0L) Money(feePaisa)
     }
+
+    const val FEE_CATEGORY_ID: String = "cat_fees"
 }

@@ -5,6 +5,9 @@ import android.content.Context
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import pk.nagare.app.data.UserPreferencesRepository
 import pk.nagare.core.database.NagareDatabase
@@ -29,9 +32,13 @@ class AppContainer(context: Context) {
     val syncGateway: SyncGateway = LocalOnlySyncGateway
     val voiceCapturePort: VoiceCapturePort = DisabledVoiceCapturePort
 
+    private val _isSeeded = MutableStateFlow(false)
+    val isSeeded: StateFlow<Boolean> = _isSeeded.asStateFlow()
+
     init {
         appScope.launch(Dispatchers.IO) {
             ledgerRepository.ensureSeeded()
+            _isSeeded.value = true
         }
     }
 }
