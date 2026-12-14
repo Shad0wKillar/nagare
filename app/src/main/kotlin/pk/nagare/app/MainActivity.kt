@@ -44,8 +44,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -67,9 +69,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
+import pk.nagare.app.app.AppContainer
 import pk.nagare.app.app.NagareApplication
 import pk.nagare.app.data.UserPreferences
-import pk.nagare.app.data.UserPreferencesRepository
 import pk.nagare.app.feature.capture.CaptureHubScreen
 import pk.nagare.app.feature.entry.QuickAddSheet
 import pk.nagare.app.feature.entry.QuickAddType
@@ -78,9 +80,11 @@ import pk.nagare.app.feature.insights.InsightsScreen
 import pk.nagare.app.feature.ledger.LedgerScreen
 import pk.nagare.app.feature.settings.SettingsScreen
 import pk.nagare.app.feature.vault.VaultScreen
+import pk.nagare.app.ui.components.TransactionDetailSheet
 import pk.nagare.app.ui.theme.NagareTheme
 import pk.nagare.app.ui.theme.NagareThemeTokens
 import pk.nagare.app.ui.theme.ThemeMode
+import pk.nagare.core.database.dao.TransactionSummaryRow
 import pk.nagare.core.model.NumberGroupingStyle
 
 enum class NagareTab(
@@ -107,7 +111,7 @@ class MainActivity : ComponentActivity() {
         val container = (application as NagareApplication).appContainer
         setContent {
             NagareRoot(
-                prefsRepo = container.userPreferencesRepository,
+                container = container,
                 onThemeResolved = { isDark ->
                     enableEdgeToEdge(
                         statusBarStyle = if (isDark) {
@@ -135,15 +139,16 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun NagareRoot(
-    prefsRepo: UserPreferencesRepository,
+    container: AppContainer,
     onThemeResolved: (Boolean) -> Unit = {},
 ) {
-    // Resolve DataStore preferences before rendering balances so privacyOnLaunch never flashes unmasked figures.
+    val prefsRepo = container.userPreferencesRepository
     val loadedPrefs by prefsRepo.preferences.collectAsStateWithLifecycle(initialValue = null)
+    val isSeeded by container.isSeeded.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
 
     val prefs = loadedPrefs
-    if (prefs == null) {
+    if (prefs == null || !isSeeded) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -174,9 +179,9 @@ fun NagareRoot(
 
     NagareTheme(themeMode = prefs.themeMode) {
         NagareAppShell(
+            container = container,
             prefs = prefs,
             privacyMasked = privacyMasked,
-            pendingSmsCount = 0,
             onTogglePrivacy = { privacyMasked = !privacyMasked },
             onSetThemeMode = { mode -> scope.launch { prefsRepo.setThemeMode(mode) } },
             onSetPrivacyOnLaunch = { enabled -> scope.launch { prefsRepo.setPrivacyOnLaunch(enabled) } },
@@ -189,18 +194,33 @@ fun NagareRoot(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NagareAppShell(
+    container: AppContainer,
     prefs: UserPreferences,
     privacyMasked: Boolean,
-    pendingSmsCount: Int,
     onTogglePrivacy: () -> Unit,
     onSetThemeMode: (ThemeMode) -> Unit,
     onSetPrivacyOnLaunch: (Boolean) -> Unit,
     onSetGroupingStyle: (NumberGroupingStyle) -> Unit,
     onSetShowZeroDecimals: (Boolean) -> Unit,
 ) {
+    val ledgerRepo = container.ledgerRepository
+    val accounts by remember { ledgerRepo.observeAccountsWithBalances() }
+        .collectAsStateWithLifecycle(initialValue = emptyList())
+    val categories by remember { ledgerRepo.observeActiveCategories() }
+        .collectAsStateWithLifecycle(initialValue = emptyList())
+    val people by remember { ledgerRepo.observeActivePeople() }
+        .collectAsStateWithLifecycle(initialValue = emptyList())
+    val peopleBalances by remember { ledgerRepo.observePeopleBalances() }
+        .collectAsStateWithLifecycle(initialValue = emptyList())
+    val needsNoteCount by remember { ledgerRepo.observeNeedsNoteCount() }
+        .collectAsStateWithLifecycle(initialValue = 0)
+
     var activeTab by rememberSaveable { mutableStateOf(NagareTab.HOME) }
     var overlayRoute by rememberSaveable { mutableStateOf(OverlayRoute.NONE) }
     var quickAddInitialType by rememberSaveable { mutableStateOf<QuickAddType?>(null) }
+    var selectedTransaction by remember { mutableStateOf<TransactionSummaryRow?>(null) }
+    var ledgerAccountFilterJump by rememberSaveable { mutableStateOf<String?>(null) }
+    var vaultJumpToPeople by rememberSaveable { mutableStateOf(false) }
 
     val saveableStateHolder = rememberSaveableStateHolder()
     val homeListState = rememberLazyListState()
@@ -211,7 +231,27 @@ fun NagareAppShell(
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
-    // Back closes overlays first, then returns non-Home tabs to Home.
+    fun handleDeleteWithUndo(txn: TransactionSummaryRow) {
+        scope.launch {
+            runCatching {
+                ledgerRepo.softDeleteTransaction(txn.id)
+            }.onSuccess {
+                snackbarHostState.currentSnackbarData?.dismiss()
+                val res = snackbarHostState.showSnackbar(
+                    message = "Deleted ${txn.note ?: txn.merchant ?: txn.type ?: "entry"}",
+                    actionLabel = "UNDO",
+                    duration = SnackbarDuration.Short,
+                )
+                if (res == SnackbarResult.ActionPerformed) {
+                    runCatching { ledgerRepo.restoreTransaction(txn.id) }
+                        .onFailure { err -> snackbarHostState.showSnackbar(err.message ?: "Restore failed") }
+                }
+            }.onFailure { err ->
+                snackbarHostState.showSnackbar(err.message ?: "Cannot delete transaction")
+            }
+        }
+    }
+
     BackHandler(enabled = overlayRoute != OverlayRoute.NONE) {
         overlayRoute = OverlayRoute.NONE
     }
@@ -249,20 +289,20 @@ fun NagareAppShell(
                             )
                         }
                         IconButton(onClick = { overlayRoute = OverlayRoute.CAPTURE_HUB }) {
-                            if (pendingSmsCount > 0) {
+                            if (needsNoteCount > 0) {
                                 BadgedBox(
                                     badge = {
                                         Badge(
                                             containerColor = NagareThemeTokens.semantic.attention,
                                             contentColor = MaterialTheme.colorScheme.background,
                                         ) {
-                                            Text(pendingSmsCount.toString())
+                                            Text(needsNoteCount.toString())
                                         }
                                     },
                                 ) {
                                     Icon(
                                         imageVector = Icons.Outlined.MarkEmailUnread,
-                                        contentDescription = "SMS Capture Hub, $pendingSmsCount pending",
+                                        contentDescription = "SMS Capture Hub, $needsNoteCount pending",
                                     )
                                 }
                             } else {
@@ -345,16 +385,36 @@ fun NagareAppShell(
                         when (tab) {
                             NagareTab.HOME -> HomeScreen(
                                 listState = homeListState,
+                                ledgerRepo = ledgerRepo,
+                                accounts = accounts,
+                                peopleBalances = peopleBalances,
+                                needsNoteCount = needsNoteCount,
                                 prefs = prefs,
                                 privacyMasked = privacyMasked,
                                 onOpenQuickAdd = { quickAddInitialType = it },
                                 onOpenCaptureHub = { overlayRoute = OverlayRoute.CAPTURE_HUB },
-                                onNavigateToLedger = { activeTab = NagareTab.LEDGER },
-                                onNavigateToVault = { activeTab = NagareTab.VAULT },
+                                onNavigateToLedger = { acctId ->
+                                    ledgerAccountFilterJump = acctId
+                                    activeTab = NagareTab.LEDGER
+                                },
+                                onNavigateToVault = { showPeople ->
+                                    vaultJumpToPeople = showPeople
+                                    activeTab = NagareTab.VAULT
+                                },
+                                onSelectTransaction = { selectedTransaction = it },
                             )
                             NagareTab.LEDGER -> LedgerScreen(
                                 listState = ledgerListState,
+                                ledgerRepo = ledgerRepo,
+                                accounts = accounts,
+                                initialAccountFilterId = ledgerAccountFilterJump,
+                                onClearExternalFilter = { ledgerAccountFilterJump = null },
+                                prefs = prefs,
+                                privacyMasked = privacyMasked,
                                 onOpenQuickAdd = { quickAddInitialType = it },
+                                onSelectTransaction = { selectedTransaction = it },
+                                onDeleteWithUndo = ::handleDeleteWithUndo,
+                                onShowMessage = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } },
                             )
                             NagareTab.INSIGHTS -> InsightsScreen(
                                 listState = insightsListState,
@@ -364,7 +424,15 @@ fun NagareAppShell(
                             )
                             NagareTab.VAULT -> VaultScreen(
                                 listState = vaultListState,
+                                ledgerRepo = ledgerRepo,
+                                accounts = accounts,
+                                peopleBalances = peopleBalances,
+                                initialShowPeople = vaultJumpToPeople,
+                                onConsumedInitialTab = { vaultJumpToPeople = false },
+                                prefs = prefs,
+                                privacyMasked = privacyMasked,
                                 onOpenQuickAdd = { quickAddInitialType = it },
+                                onShowMessage = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } },
                             )
                         }
                     }
@@ -372,7 +440,6 @@ fun NagareAppShell(
             }
         }
 
-        // Layered overlays keep the main Scaffold + tab scroll/filter state completely alive underneath.
         AnimatedVisibility(
             visible = overlayRoute == OverlayRoute.CAPTURE_HUB,
             enter = slideInHorizontally(tween(180)) { it / 4 } + fadeIn(tween(150)),
@@ -400,12 +467,44 @@ fun NagareAppShell(
     quickAddInitialType?.let { initialType ->
         QuickAddSheet(
             initialType = initialType,
+            accounts = accounts,
+            categories = categories,
+            people = people,
+            ledgerRepo = ledgerRepo,
             groupingStyle = prefs.groupingStyle,
             onDismiss = { quickAddInitialType = null },
-            onPreviewSave = { type ->
+            onSaved = { msg ->
                 quickAddInitialType = null
+                scope.launch { snackbarHostState.showSnackbar(msg) }
+            },
+        )
+    }
+
+    selectedTransaction?.let { txn ->
+        TransactionDetailSheet(
+            txn = txn,
+            categories = categories,
+            groupingStyle = prefs.groupingStyle,
+            privacyMasked = privacyMasked,
+            onDismiss = { selectedTransaction = null },
+            onSaveNoteAndCategory = { txnId, note, catId ->
                 scope.launch {
-                    snackbarHostState.showSnackbar("${type.label} flow ready — persistence arrives in Milestone 1 & 2")
+                    ledgerRepo.updateTransactionNote(
+                        transactionId = txnId,
+                        note = note,
+                        categoryId = catId,
+                        updateCategory = true,
+                        clearNeedsNote = true,
+                    )
+                    selectedTransaction = null
+                    snackbarHostState.showSnackbar("Updated note & category")
+                }
+            },
+            onDelete = { txnId ->
+                val target = selectedTransaction
+                selectedTransaction = null
+                if (target != null && target.id == txnId) {
+                    handleDeleteWithUndo(target)
                 }
             },
         )
