@@ -7,6 +7,7 @@ import android.content.Intent
 import android.net.Uri
 import androidx.core.content.FileProvider
 import androidx.room.withTransaction
+import androidx.work.WorkManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
@@ -21,7 +22,16 @@ import pk.nagare.core.database.entity.PersonEntity
 import pk.nagare.core.database.entity.PostingEntity
 import pk.nagare.core.database.entity.SmsRuleEntity
 import pk.nagare.core.database.entity.TransactionEntity
+import pk.nagare.core.model.AccountKind
+import pk.nagare.core.model.BookClass
+import pk.nagare.core.model.CategoryKind
+import pk.nagare.core.model.EntryKind
+import pk.nagare.core.model.FeeTreatment
 import pk.nagare.core.model.LedgerState
+import pk.nagare.core.model.SystemLedgerRole
+import pk.nagare.core.model.TransactionSource
+import pk.nagare.core.model.TransactionType
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.time.Instant
 import java.time.ZoneId
@@ -205,6 +215,9 @@ data class BackupPreview(
  * IOU allocations, accounts, categories, people, and custom SMS rules.
  */
 object BackupManager {
+    private const val MAX_BACKUP_BYTES = 25 * 1024 * 1024 // 25 MB hard cap
+    private const val CAPTURE_WORK_NAME = "nagare_capture_process"
+
     private val json = Json {
         prettyPrint = true
         encodeDefaults = true
@@ -230,12 +243,20 @@ object BackupManager {
                 )
             }
             val exportsDir = File(context.cacheDir, "exports").apply { mkdirs() }
-            exportsDir.listFiles { f -> f.name.startsWith("nagare_backup_") && f.name.endsWith(".json") }
-                ?.forEach { runCatching { it.delete() } }
-
             val stamp = fileStampFmt.format(Instant.ofEpochMilli(snapshot.exportedAtEpochMs))
+            val tmpFile = File(exportsDir, "nagare_backup_$stamp.tmp")
             val outFile = File(exportsDir, "nagare_backup_$stamp.json")
-            outFile.writeText(json.encodeToString(snapshot), Charsets.UTF_8)
+
+            // Atomic write: write to .tmp then rename before cleaning up old backups
+            tmpFile.writeText(json.encodeToString(snapshot), Charsets.UTF_8)
+            if (!tmpFile.renameTo(outFile)) {
+                tmpFile.copyTo(outFile, overwrite = true)
+                tmpFile.delete()
+            }
+            exportsDir.listFiles { f ->
+                f.name.startsWith("nagare_backup_") && f.name != outFile.name
+            }?.forEach { runCatching { it.delete() } }
+
             outFile to snapshot.transactions.count { it.deletedAtEpochMs == null && !it.isSandbox }
         }
 
@@ -248,6 +269,7 @@ object BackupManager {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         val chooser = Intent.createChooser(shareIntent, "Save or Share Nagare Backup").apply {
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             if (context !is Activity) {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
@@ -257,32 +279,23 @@ object BackupManager {
     }
 
     suspend fun parseAndValidateBackup(context: Context, uri: Uri): BackupPreview = withContext(Dispatchers.IO) {
-        val raw = context.contentResolver.openInputStream(uri)?.use { stream ->
-            val bytes = stream.readBytes()
-            require(bytes.size <= 25 * 1024 * 1024) { "Backup file exceeds 25 MB limit" }
-            bytes.toString(Charsets.UTF_8)
+        // Bounded streaming read prevents OOM on huge/malicious files before deserializing
+        val rawBytes = context.contentResolver.openInputStream(uri)?.use { stream ->
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(16 * 1024)
+            var total = 0
+            while (true) {
+                val n = stream.read(buf)
+                if (n < 0) break
+                total += n
+                require(total <= MAX_BACKUP_BYTES) { "Backup file exceeds 25 MB limit" }
+                out.write(buf, 0, n)
+            }
+            out.toByteArray()
         } ?: error("Could not read selected file")
 
-        val snapshot = json.decodeFromString<NagareBackupSnapshot>(raw)
-        require(snapshot.format == "nagare_backup") { "Unrecognized backup format" }
-        require(snapshot.schemaVersion == 1) { "Unsupported backup schema version ${snapshot.schemaVersion}" }
-        require(snapshot.ledgerAccounts.isNotEmpty() && snapshot.accounts.isNotEmpty()) {
-            "Backup contains no accounts"
-        }
-
-        // Verify double-entry zero-sum invariant for every POSTED transaction before touching DB
-        val postingsByTxn = snapshot.postings.groupBy { it.transactionId }
-        for (txn in snapshot.transactions) {
-            if (txn.ledgerState == LedgerState.POSTED.name) {
-                val lines = postingsByTxn[txn.id].orEmpty()
-                require(lines.size >= 2) { "Corrupt backup: posted transaction ${txn.id} has < 2 postings" }
-                val byCurrency = lines.groupBy { it.currencyCode }
-                for ((curr, currLines) in byCurrency) {
-                    val sum = currLines.sumOf { it.signedPaisa }
-                    require(sum == 0L) { "Corrupt backup: transaction ${txn.id} is unbalanced in $curr" }
-                }
-            }
-        }
+        val snapshot = json.decodeFromString<NagareBackupSnapshot>(rawBytes.toString(Charsets.UTF_8))
+        validateSnapshot(snapshot)
 
         BackupPreview(
             snapshot = snapshot,
@@ -293,43 +306,203 @@ object BackupManager {
         )
     }
 
-    suspend fun restoreAtomic(db: NagareDatabase, snapshot: NagareBackupSnapshot) = withContext(Dispatchers.IO) {
-        val dao = db.backupDao()
-        db.withTransaction {
-            // 1. Demote existing transactions to DRAFT so immutability triggers allow clean wipe
-            dao.demoteAllTransactionsToDraft()
-            dao.clearIouAllocations()
-            dao.clearCapturedEventLinks()
-            dao.clearTransactionRevisions()
-            dao.clearPostings()
-            dao.clearTransactions()
-            dao.clearBalanceObservations()
-            dao.clearAccounts()
-            dao.clearPeople()
-            dao.clearCategories()
-            dao.clearLedgerAccounts()
-            dao.clearSmsRules()
-            dao.clearSyncOutbox()
+    internal fun validateSnapshot(snapshot: NagareBackupSnapshot) {
+        require(snapshot.format == "nagare_backup") { "Unrecognized backup format" }
+        require(snapshot.schemaVersion == 1) { "Unsupported backup schema version ${snapshot.schemaVersion}" }
+        require(snapshot.ledgerAccounts.isNotEmpty() && snapshot.accounts.isNotEmpty()) {
+            "Backup contains no accounts"
+        }
 
-            // 2. Insert parent tables in FK-safe order
-            dao.insertLedgerAccounts(snapshot.ledgerAccounts.map { it.toEntity() })
-            dao.insertCategories(snapshot.categories.map { it.toEntity() })
-            dao.insertPeople(snapshot.people.map { it.toEntity() })
-            dao.insertAccounts(snapshot.accounts.map { it.toEntity() })
-            dao.insertSmsRules(snapshot.smsRules.map { it.toEntity() })
-
-            // 3. Insert transactions as DRAFT first, insert postings, then flip POSTED (triggers verify balance!)
-            val draftTxns = snapshot.transactions.map { it.toEntity().copy(ledgerState = LedgerState.DRAFT.name) }
-            dao.insertTransactions(draftTxns)
-            dao.insertPostings(snapshot.postings.map { it.toEntity() })
-            for (txn in snapshot.transactions) {
-                if (txn.ledgerState == LedgerState.POSTED.name) {
-                    dao.markTransactionPosted(txn.id)
+        // 1. Validate unique IDs & enums on ledger accounts + required system roles
+        val ledgerById = HashMap<String, BackupLedgerAccountDto>(snapshot.ledgerAccounts.size)
+        val systemRoles = HashMap<SystemLedgerRole, BookClass>()
+        for (la in snapshot.ledgerAccounts) {
+            require(la.id.isNotBlank() && ledgerById.put(la.id, la) == null) { "Duplicate ledger account ID ${la.id}" }
+            val bookClass = runCatching { BookClass.valueOf(la.bookClass) }.getOrNull()
+                ?: error("Invalid bookClass ${la.bookClass}")
+            la.systemRole?.let { roleStr ->
+                val role = runCatching { SystemLedgerRole.valueOf(roleStr) }.getOrNull()
+                    ?: error("Invalid systemRole $roleStr")
+                val expectedBook = when (role) {
+                    SystemLedgerRole.INCOME_ROOT -> BookClass.INCOME
+                    SystemLedgerRole.EXPENSE_ROOT, SystemLedgerRole.FEES_EXPENSE -> BookClass.EXPENSE
+                    SystemLedgerRole.OPENING_EQUITY, SystemLedgerRole.ADJUSTMENT_EQUITY -> BookClass.EQUITY
                 }
+                require(bookClass == expectedBook) { "System ledger $role must be $expectedBook, found $bookClass" }
+                systemRoles[role] = bookClass
             }
-            dao.insertIouAllocations(snapshot.iouAllocations.map { it.toEntity() })
+        }
+        for (requiredRole in SystemLedgerRole.entries) {
+            require(requiredRole in systemRoles) { "Backup is missing required system ledger $requiredRole" }
+        }
+
+        // 2. Validate categories
+        val categoryIds = HashSet<String>(snapshot.categories.size)
+        for (c in snapshot.categories) {
+            require(c.id.isNotBlank() && categoryIds.add(c.id)) { "Duplicate category ID ${c.id}" }
+            require(runCatching { CategoryKind.valueOf(c.kind) }.isSuccess) { "Invalid category kind ${c.kind}" }
+        }
+        for (c in snapshot.categories) {
+            c.parentId?.let { require(it in categoryIds) { "Category ${c.id} references missing parent $it" } }
+        }
+
+        // 3. Validate people
+        val personIds = HashSet<String>(snapshot.people.size)
+        for (p in snapshot.people) {
+            require(p.id.isNotBlank() && personIds.add(p.id)) { "Duplicate person ID ${p.id}" }
+            require(p.receivableLedgerAccountId in ledgerById) { "Person ${p.id} missing receivable ledger" }
+            require(p.payableLedgerAccountId in ledgerById) { "Person ${p.id} missing payable ledger" }
+        }
+
+        // 4. Validate accounts
+        val accountById = HashMap<String, BackupAccountDto>(snapshot.accounts.size)
+        for (a in snapshot.accounts) {
+            require(a.id.isNotBlank() && accountById.put(a.id, a) == null) { "Duplicate account ID ${a.id}" }
+            require(runCatching { AccountKind.valueOf(a.kind) }.isSuccess) { "Invalid account kind ${a.kind}" }
+            val la = ledgerById[a.ledgerAccountId] ?: error("Account ${a.id} missing ledgerAccountId")
+            require(la.currencyCode == a.currencyCode) { "Account ${a.id} currency mismatch with ledger" }
+        }
+
+        // 5. Validate transactions
+        val txnById = HashMap<String, BackupTransactionDto>(snapshot.transactions.size)
+        val commandIds = HashSet<String>(snapshot.transactions.size)
+        for (t in snapshot.transactions) {
+            require(t.id.isNotBlank() && txnById.put(t.id, t) == null) { "Duplicate transaction ID ${t.id}" }
+            require(t.commandId.isNotBlank() && commandIds.add(t.commandId)) { "Duplicate commandId ${t.commandId}" }
+            val state = runCatching { LedgerState.valueOf(t.ledgerState) }.getOrNull()
+                ?: error("Invalid ledgerState ${t.ledgerState}")
+            require(state == LedgerState.POSTED || state == LedgerState.DRAFT) { "Unsupported ledgerState $state" }
+            val entryKind = runCatching { EntryKind.valueOf(t.entryKind) }.getOrNull()
+                ?: error("Invalid entryKind ${t.entryKind}")
+            t.type?.let { require(runCatching { TransactionType.valueOf(it) }.isSuccess) { "Invalid type $it" } }
+            require(runCatching { FeeTreatment.valueOf(t.feeTreatment) }.isSuccess) { "Invalid feeTreatment ${t.feeTreatment}" }
+            require(runCatching { TransactionSource.valueOf(t.source) }.isSuccess) { "Invalid source ${t.source}" }
+            if (entryKind == EntryKind.BUSINESS) {
+                require(t.amountPaisa > 0L && t.feePaisa >= 0L) { "Business transaction ${t.id} has invalid amounts" }
+            }
+            val acct = accountById[t.accountId] ?: error("Transaction ${t.id} references missing account ${t.accountId}")
+            require(acct.currencyCode == t.currencyCode) { "Transaction ${t.id} currency differs from account" }
+            t.counterAccountId?.let { cid ->
+                val cAcct = accountById[cid] ?: error("Transaction ${t.id} references missing counterAccount $cid")
+                require(cAcct.currencyCode == t.currencyCode) { "Transaction ${t.id} counterAccount currency mismatch" }
+            }
+            t.categoryId?.let { require(it in categoryIds) { "Transaction ${t.id} references missing category $it" } }
+            t.personId?.let { require(it in personIds) { "Transaction ${t.id} references missing person $it" } }
+        }
+
+        // 6. Validate postings (FKs, uniqueness, non-zero, currency consistency, zero-sum for POSTED)
+        val postingsByTxn = HashMap<String, MutableList<BackupPostingDto>>()
+        val seenPostingKeys = HashSet<Pair<String, Int>>(snapshot.postings.size)
+        for (p in snapshot.postings) {
+            require(seenPostingKeys.add(p.transactionId to p.lineOrdinal)) {
+                "Duplicate posting (${p.transactionId}, ${p.lineOrdinal})"
+            }
+            require(p.signedPaisa != 0L) { "Zero-valued posting on transaction ${p.transactionId}" }
+            val parentTxn = txnById[p.transactionId] ?: error("Posting references missing transaction ${p.transactionId}")
+            val ledgerAcct = ledgerById[p.ledgerAccountId] ?: error("Posting references missing ledger ${p.ledgerAccountId}")
+            require(p.currencyCode == parentTxn.currencyCode && p.currencyCode == ledgerAcct.currencyCode) {
+                "Currency mismatch on posting for transaction ${p.transactionId}"
+            }
+            p.categoryId?.let { require(it in categoryIds) { "Posting references missing category $it" } }
+            postingsByTxn.getOrPut(p.transactionId) { mutableListOf() }.add(p)
+        }
+        for (t in snapshot.transactions) {
+            if (t.ledgerState == LedgerState.POSTED.name) {
+                val lines = postingsByTxn[t.id].orEmpty()
+                require(lines.size >= 2) { "Posted transaction ${t.id} has fewer than 2 postings" }
+                val sum = lines.sumOf { it.signedPaisa }
+                require(sum == 0L) { "Posted transaction ${t.id} is unbalanced (sum=$sum)" }
+            }
+        }
+
+        // 7. Validate IOU allocations (positive, valid types, matching person, within origin & settlement capacity)
+        val allocatedByOrigin = HashMap<String, Long>()
+        val allocatedBySettlement = HashMap<String, Long>()
+        val seenAllocPairs = HashSet<Pair<String, String>>(snapshot.iouAllocations.size)
+        for (alloc in snapshot.iouAllocations) {
+            require(seenAllocPairs.add(alloc.settlementTransactionId to alloc.originTransactionId)) {
+                "Duplicate IOU allocation pair"
+            }
+            require(alloc.allocatedPrincipalPaisa > 0L) { "IOU allocation must be positive" }
+            val settlement = txnById[alloc.settlementTransactionId] ?: error("IOU allocation missing settlement txn")
+            val origin = txnById[alloc.originTransactionId] ?: error("IOU allocation missing origin txn")
+            require(settlement.type == TransactionType.IOU_SETTLEMENT.name) { "Allocation settlement is not IOU_SETTLEMENT" }
+            require(origin.type == TransactionType.IOU_GIVEN.name || origin.type == TransactionType.IOU_RECEIVED.name) {
+                "Allocation origin is not an IOU"
+            }
+            require(settlement.personId != null && settlement.personId == origin.personId) {
+                "IOU allocation person mismatch"
+            }
+            require(settlement.currencyCode == origin.currencyCode) { "IOU allocation currency mismatch" }
+
+            // Only count active posted allocations against caps
+            if (settlement.ledgerState == LedgerState.POSTED.name && settlement.deletedAtEpochMs == null) {
+                val newOriginTotal = (allocatedByOrigin[origin.id] ?: 0L) + alloc.allocatedPrincipalPaisa
+                require(newOriginTotal <= origin.amountPaisa) { "IOU origin ${origin.id} is over-allocated" }
+                allocatedByOrigin[origin.id] = newOriginTotal
+
+                val newSettleTotal = (allocatedBySettlement[settlement.id] ?: 0L) + alloc.allocatedPrincipalPaisa
+                require(newSettleTotal <= settlement.amountPaisa) { "IOU settlement ${settlement.id} exceeds principal" }
+                allocatedBySettlement[settlement.id] = newSettleTotal
+            }
+        }
+
+        // 8. Validate custom SMS rules
+        val ruleIds = HashSet<String>(snapshot.smsRules.size)
+        for (r in snapshot.smsRules) {
+            require(r.id.isNotBlank() && ruleIds.add(r.id)) { "Duplicate SMS rule ID ${r.id}" }
+            require(runCatching { Regex(r.bodyRegex) }.isSuccess) { "Invalid bodyRegex in rule ${r.name}" }
+            if (r.senderPattern.isNotBlank()) {
+                require(runCatching { Regex(r.senderPattern) }.isSuccess) { "Invalid senderPattern in rule ${r.name}" }
+            }
         }
     }
+
+    suspend fun restoreAtomic(context: Context, db: NagareDatabase, snapshot: NagareBackupSnapshot) =
+        withContext(Dispatchers.IO) {
+            validateSnapshot(snapshot)
+            // Cancel any pending background capture worker so it cannot race the atomic wipe & restore
+            runCatching { WorkManager.getInstance(context).cancelUniqueWork(CAPTURE_WORK_NAME) }
+
+            val dao = db.backupDao()
+            db.withTransaction {
+                // 1. Demote existing transactions to DRAFT so immutability triggers allow clean wipe
+                dao.demoteAllTransactionsToDraft()
+                dao.clearIouAllocations()
+                dao.clearCapturedEventLinks()
+                dao.clearRawCapturedEvents()
+                dao.clearTransactionRevisions()
+                dao.clearPostings()
+                dao.clearTransactions()
+                dao.clearBalanceObservations()
+                dao.clearAccounts()
+                dao.clearPeople()
+                dao.clearCategories()
+                dao.clearLedgerAccounts()
+                dao.clearSmsRules()
+                dao.clearSyncOutbox()
+
+                // 2. Insert parent tables in FK-safe order (null out device-local raw event IDs)
+                dao.insertLedgerAccounts(snapshot.ledgerAccounts.map { it.toEntity() })
+                dao.insertCategories(snapshot.categories.map { it.toEntity() })
+                dao.insertPeople(snapshot.people.map { it.toEntity() })
+                dao.insertAccounts(snapshot.accounts.map { it.toEntity().copy(lastBankReportRawEventId = null) })
+                dao.insertSmsRules(snapshot.smsRules.map { it.toEntity() })
+
+                // 3. Insert transactions as DRAFT first, insert postings, then flip POSTED (triggers verify balance!)
+                val draftTxns = snapshot.transactions.map {
+                    it.toEntity().copy(ledgerState = LedgerState.DRAFT.name, rawMessageId = null)
+                }
+                dao.insertTransactions(draftTxns)
+                dao.insertPostings(snapshot.postings.map { it.toEntity() })
+                for (txn in snapshot.transactions) {
+                    if (txn.ledgerState == LedgerState.POSTED.name) {
+                        dao.markTransactionPosted(txn.id)
+                    }
+                }
+                dao.insertIouAllocations(snapshot.iouAllocations.map { it.toEntity() })
+            }
+        }
 
     private fun LedgerAccountEntity.toDto() = BackupLedgerAccountDto(
         id, name, bookClass, currencyCode, systemRole, personId, createdAtEpochMs, updatedAtEpochMs, deletedAtEpochMs, revision, originDeviceId,

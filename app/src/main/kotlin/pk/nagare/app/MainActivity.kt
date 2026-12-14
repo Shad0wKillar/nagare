@@ -77,6 +77,7 @@ import pk.nagare.app.feature.entry.QuickAddSheet
 import pk.nagare.app.feature.entry.QuickAddType
 import pk.nagare.app.feature.home.HomeScreen
 import pk.nagare.app.feature.insights.InsightsScreen
+import pk.nagare.app.feature.ledger.LedgerJumpRequest
 import pk.nagare.app.feature.ledger.LedgerScreen
 import pk.nagare.app.feature.settings.SettingsScreen
 import pk.nagare.app.feature.vault.VaultScreen
@@ -219,11 +220,9 @@ fun NagareAppShell(
     var overlayRoute by rememberSaveable { mutableStateOf(OverlayRoute.NONE) }
     var quickAddInitialType by rememberSaveable { mutableStateOf<QuickAddType?>(null) }
     var selectedTransaction by remember { mutableStateOf<TransactionSummaryRow?>(null) }
-    var ledgerAccountFilterJump by rememberSaveable { mutableStateOf<String?>(null) }
-    var ledgerCategoryFilterIdJump by rememberSaveable { mutableStateOf<String?>(null) }
-    var ledgerCategoryFilterNameJump by rememberSaveable { mutableStateOf<String?>(null) }
-    var ledgerTypeFilterJump by rememberSaveable { mutableStateOf<String?>(null) }
-    var ledgerDateFilterJump by rememberSaveable { mutableStateOf<String?>(null) }
+    var ledgerJumpNonce by rememberSaveable { mutableStateOf(0L) }
+    var ledgerJumpRequest by remember { mutableStateOf<LedgerJumpRequest?>(null) }
+    var returnTabAfterJump by rememberSaveable { mutableStateOf<NagareTab?>(null) }
     var vaultJumpToPeople by rememberSaveable { mutableStateOf(false) }
 
     val saveableStateHolder = rememberSaveableStateHolder()
@@ -267,7 +266,14 @@ fun NagareAppShell(
         overlayRoute = OverlayRoute.NONE
     }
     BackHandler(enabled = overlayRoute == OverlayRoute.NONE && activeTab != NagareTab.HOME) {
-        activeTab = NagareTab.HOME
+        val popTarget = returnTabAfterJump
+        if (popTarget != null && activeTab == NagareTab.LEDGER) {
+            returnTabAfterJump = null
+            activeTab = popTarget
+        } else {
+            returnTabAfterJump = null
+            activeTab = NagareTab.HOME
+        }
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -305,7 +311,7 @@ fun NagareAppShell(
                                     badge = {
                                         Badge(
                                             containerColor = NagareThemeTokens.semantic.attention,
-                                            contentColor = MaterialTheme.colorScheme.background,
+                                            contentColor = Color(0xFF0B0F14),
                                         ) {
                                             Text(needsNoteCount.toString())
                                         }
@@ -357,6 +363,7 @@ fun NagareAppShell(
                             selected = selected,
                             colors = navItemColors,
                             onClick = {
+                                returnTabAfterJump = null
                                 if (activeTab != tab) {
                                     activeTab = tab
                                 } else {
@@ -405,7 +412,12 @@ fun NagareAppShell(
                                 onOpenQuickAdd = { quickAddInitialType = it },
                                 onOpenCaptureHub = { overlayRoute = OverlayRoute.CAPTURE_HUB },
                                 onNavigateToLedger = { acctId ->
-                                    ledgerAccountFilterJump = acctId
+                                    ledgerJumpNonce += 1L
+                                    ledgerJumpRequest = LedgerJumpRequest(
+                                        nonce = ledgerJumpNonce,
+                                        accountId = acctId,
+                                    )
+                                    returnTabAfterJump = NagareTab.HOME
                                     activeTab = NagareTab.LEDGER
                                 },
                                 onNavigateToVault = { showPeople ->
@@ -418,18 +430,9 @@ fun NagareAppShell(
                                 listState = ledgerListState,
                                 ledgerRepo = ledgerRepo,
                                 accounts = accounts,
-                                initialAccountFilterId = ledgerAccountFilterJump,
-                                initialCategoryFilterId = ledgerCategoryFilterIdJump,
-                                initialCategoryFilterName = ledgerCategoryFilterNameJump,
-                                initialTypeFilter = ledgerTypeFilterJump,
-                                initialDateFilter = ledgerDateFilterJump,
-                                onClearExternalFilter = {
-                                    ledgerAccountFilterJump = null
-                                    ledgerCategoryFilterIdJump = null
-                                    ledgerCategoryFilterNameJump = null
-                                    ledgerTypeFilterJump = null
-                                    ledgerDateFilterJump = null
-                                },
+                                categories = categories,
+                                jumpRequest = ledgerJumpRequest,
+                                onClearExternalFilter = { ledgerJumpRequest = null },
                                 prefs = prefs,
                                 privacyMasked = privacyMasked,
                                 onOpenQuickAdd = { quickAddInitialType = it },
@@ -445,11 +448,18 @@ fun NagareAppShell(
                                 privacyMasked = privacyMasked,
                                 onOpenQuickAdd = { quickAddInitialType = it },
                                 onDrillDownToLedger = { req ->
-                                    ledgerAccountFilterJump = req.accountId
-                                    ledgerCategoryFilterIdJump = req.categoryId
-                                    ledgerCategoryFilterNameJump = req.categoryName
-                                    ledgerTypeFilterJump = if (req.isInflow) "Inflow" else "Outflow"
-                                    ledgerDateFilterJump = req.dateFilterLabel
+                                    ledgerJumpNonce += 1L
+                                    ledgerJumpRequest = LedgerJumpRequest(
+                                        nonce = ledgerJumpNonce,
+                                        accountId = req.accountId,
+                                        categoryId = req.categoryId,
+                                        categoryName = req.categoryName,
+                                        typeFilter = req.typeFilter,
+                                        customStartEpochMs = req.startEpochMs,
+                                        customEndExclusiveEpochMs = req.endExclusiveEpochMs,
+                                        customDateLabel = req.periodLabel,
+                                    )
+                                    returnTabAfterJump = NagareTab.INSIGHTS
                                     activeTab = NagareTab.LEDGER
                                 },
                             )
@@ -480,6 +490,8 @@ fun NagareAppShell(
                 container = container,
                 categories = categories,
                 groupingStyle = prefs.groupingStyle,
+                snackbarHostState = snackbarHostState,
+                onDeleteWithUndo = ::handleDeleteWithUndo,
                 onShowMessage = ::showToast,
                 onBack = { overlayRoute = OverlayRoute.NONE },
             )
@@ -493,11 +505,16 @@ fun NagareAppShell(
             SettingsScreen(
                 container = container,
                 prefs = prefs,
+                snackbarHostState = snackbarHostState,
                 onSetThemeMode = onSetThemeMode,
                 onSetPrivacyOnLaunch = onSetPrivacyOnLaunch,
                 onSetGroupingStyle = onSetGroupingStyle,
                 onSetShowZeroDecimals = onSetShowZeroDecimals,
                 onShowMessage = ::showToast,
+                onDataRestored = {
+                    ledgerJumpNonce += 1L
+                    ledgerJumpRequest = LedgerJumpRequest(nonce = ledgerJumpNonce)
+                },
                 onBack = { overlayRoute = OverlayRoute.NONE },
             )
         }

@@ -17,7 +17,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
@@ -39,6 +39,7 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -63,6 +64,9 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import pk.nagare.app.data.UserPreferences
 import pk.nagare.app.feature.entry.QuickAddType
@@ -76,9 +80,9 @@ import pk.nagare.core.database.dao.CategoryTotalRow
 import pk.nagare.core.database.dao.FlowBucketRow
 import pk.nagare.core.database.dao.PeriodFlowTotalsRow
 import pk.nagare.core.database.repository.NagareLedgerRepository
+import pk.nagare.core.ledger.PostingEngine
 import pk.nagare.core.model.BookClass
 import pk.nagare.core.model.KarachiCalendar
-import pk.nagare.core.model.MoneyFormatter
 import pk.nagare.core.model.PeriodKind
 import java.time.LocalDate
 import java.time.temporal.ChronoUnit
@@ -102,14 +106,17 @@ private data class ChartBucket(
     val outflowPaisa: Long,
 ) {
     val netPaisa: Long get() = inflowPaisa - outflowPaisa
+    val hasActivity: Boolean get() = inflowPaisa != 0L || outflowPaisa != 0L
 }
 
 data class InsightsDrillDownRequest(
     val categoryId: String?,
     val categoryName: String,
-    val isInflow: Boolean,
+    val typeFilter: String,
     val accountId: String?,
-    val dateFilterLabel: String,
+    val startEpochMs: Long,
+    val endExclusiveEpochMs: Long,
+    val periodLabel: String,
 )
 
 @Composable
@@ -125,6 +132,7 @@ fun InsightsScreen(
 ) {
     val semantic = NagareThemeTokens.semantic
     val isDark = NagareThemeTokens.isDark
+    val lifecycleOwner = LocalLifecycleOwner.current
 
     var periodIndex by rememberSaveable { mutableIntStateOf(1) } // Default Month
     var periodOffset by rememberSaveable { mutableIntStateOf(0) }
@@ -133,9 +141,20 @@ fun InsightsScreen(
     var categoryModeIndex by rememberSaveable { mutableIntStateOf(0) } // 0 = Outflow, 1 = Inflow
     var topListModeIndex by rememberSaveable { mutableIntStateOf(0) } // 0 = Merchants, 1 = People
     var selectedCategoryBucketKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var today by remember { mutableStateOf(LocalDate.now(KarachiCalendar.ZONE)) }
+
+    // Refresh "today" on ON_RESUME so elapsed days never go stale across midnight
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                today = LocalDate.now(KarachiCalendar.ZONE)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     val periodKind = InsightPeriods[periodIndex].first
-    val today = remember { LocalDate.now(KarachiCalendar.ZONE) }
     val periodRange = remember(periodKind, today, periodOffset) {
         KarachiCalendar.rangeFor(periodKind, today, periodOffset)
     }
@@ -171,12 +190,10 @@ fun InsightsScreen(
     }
     val topPeople by topPeopleFlow.collectAsStateWithLifecycle(initialValue = emptyList())
 
-    // Build continuous period buckets (never collapses empty days/months)
     val chartBuckets = remember(periodKind, periodRange, rawBuckets) {
         buildContinuousBuckets(periodKind, periodRange.startEpochMs, periodRange.endExclusiveEpochMs, rawBuckets)
     }
 
-    // Elapsed days for Daily Avg Spend
     val elapsedDays = remember(periodRange, today) {
         val startDate = KarachiCalendar.localDate(periodRange.startEpochMs)
         val endDate = KarachiCalendar.localDate(periodRange.endExclusiveEpochMs)
@@ -191,14 +208,6 @@ fun InsightsScreen(
     }
 
     val hasAnyPeriodFlow = flowTotals.inflowPaisa > 0L || flowTotals.outflowPaisa > 0L || categoryBreakdown.isNotEmpty()
-    val dateFilterLabelForDrillDown = remember(periodKind, periodOffset) {
-        when {
-            periodKind == PeriodKind.MONTH && periodOffset == 0 -> "This Month"
-            periodKind == PeriodKind.MONTH && periodOffset == -1 -> "Last Month"
-            periodKind == PeriodKind.YEAR && periodOffset == 0 -> "This Year"
-            else -> "All Time"
-        }
-    }
 
     LazyColumn(
         state = listState,
@@ -309,6 +318,8 @@ fun InsightsScreen(
                         style = NagareThemeTokens.numeric.moneyCard,
                         color = rateColor,
                         maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
@@ -380,17 +391,26 @@ fun InsightsScreen(
                     onSelectBucketKey = { key ->
                         selectedCategoryBucketKey = if (selectedCategoryBucketKey == key) null else key
                     },
+                    onClearSelection = { selectedCategoryBucketKey = null },
                     isDark = isDark,
                     prefs = prefs,
                     privacyMasked = privacyMasked,
                     onDrillDown = { row ->
+                        // Bank Fees & Tax can appear on Transfers, Inflows & IOUs — don't restrict to OUTFLOW!
+                        val targetType = when {
+                            row.categoryId == PostingEngine.FEE_CATEGORY_ID -> "All"
+                            categoryModeIndex == 1 -> "Inflow"
+                            else -> "Outflow"
+                        }
                         onDrillDownToLedger(
                             InsightsDrillDownRequest(
                                 categoryId = row.categoryId,
                                 categoryName = row.categoryName,
-                                isInflow = categoryModeIndex == 1,
+                                typeFilter = targetType,
                                 accountId = selectedAccountId,
-                                dateFilterLabel = dateFilterLabelForDrillDown,
+                                startEpochMs = periodRange.startEpochMs,
+                                endExclusiveEpochMs = periodRange.endExclusiveEpochMs,
+                                periodLabel = periodRange.label,
                             ),
                         )
                     },
@@ -404,10 +424,16 @@ fun InsightsScreen(
                     NagareCard(modifier = Modifier.padding(horizontal = 16.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text("Top Activity", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                text = "Top Activity",
+                                style = MaterialTheme.typography.titleSmall,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                             SingleChoiceSegmentedButtonRow {
                                 listOf("Merchants", "People").forEachIndexed { idx, label ->
                                     SegmentedButton(
@@ -417,7 +443,7 @@ fun InsightsScreen(
                                         colors = NagareThemeTokens.segmentedButtonColors(),
                                         icon = {},
                                     ) {
-                                        Text(label, style = MaterialTheme.typography.labelMedium)
+                                        Text(label, style = MaterialTheme.typography.labelMedium, maxLines = 1)
                                     }
                                 }
                             }
@@ -513,13 +539,14 @@ private fun CashflowChartCard(
     val inflowColor = semantic.inflow
     val outflowColor = semantic.outflow
     val netColor = MaterialTheme.colorScheme.primary
+    val neutralDotColor = MaterialTheme.colorScheme.outline
     val gridColor = semantic.hairlineBorder
     val cursorColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
 
     NagareCard(modifier = modifier) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f)) {
@@ -530,11 +557,20 @@ private fun CashflowChartCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Text(
-                    text = if (activeBucket != null) "Tap chart to reset" else "Drag chart to inspect",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                if (activeBucket != null) {
+                    Text(
+                        text = "Reset selection",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.clickable { scrubbedIndex = null },
+                    )
+                } else {
+                    Text(
+                        text = "Drag or tap to inspect",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
             SingleChoiceSegmentedButtonRow {
                 listOf("Bars", "Net").forEachIndexed { idx, label ->
@@ -545,7 +581,7 @@ private fun CashflowChartCard(
                         colors = NagareThemeTokens.segmentedButtonColors(),
                         icon = {},
                     ) {
-                        Text(label, style = MaterialTheme.typography.labelMedium)
+                        Text(label, style = MaterialTheme.typography.labelMedium, maxLines = 1)
                     }
                 }
             }
@@ -553,10 +589,10 @@ private fun CashflowChartCard(
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        // Live exact scrub readout strip
+        // Live exact scrub readout strip with weighted columns so large PKR numbers auto-size cleanly
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             FlowReadoutMini(
                 label = "In",
@@ -565,6 +601,8 @@ private fun CashflowChartCard(
                 showPlus = true,
                 prefs = prefs,
                 privacyMasked = privacyMasked,
+                alignment = Alignment.Start,
+                modifier = Modifier.weight(1f),
             )
             FlowReadoutMini(
                 label = "Out",
@@ -573,6 +611,8 @@ private fun CashflowChartCard(
                 showPlus = false,
                 prefs = prefs,
                 privacyMasked = privacyMasked,
+                alignment = Alignment.CenterHorizontally,
+                modifier = Modifier.weight(1f),
             )
             FlowReadoutMini(
                 label = "Net",
@@ -581,6 +621,8 @@ private fun CashflowChartCard(
                 showPlus = true,
                 prefs = prefs,
                 privacyMasked = privacyMasked,
+                alignment = Alignment.End,
+                modifier = Modifier.weight(1f),
             )
         }
 
@@ -590,7 +632,7 @@ private fun CashflowChartCard(
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(184.dp)
+                .height(188.dp)
                 .pointerInput(buckets) {
                     detectTapGestures { offset ->
                         if (buckets.isEmpty()) return@detectTapGestures
@@ -603,9 +645,19 @@ private fun CashflowChartCard(
                 }
                 .pointerInput(buckets) {
                     detectHorizontalDragGestures(
+                        onDragStart = { startOffset ->
+                            if (buckets.isEmpty()) return@detectHorizontalDragGestures
+                            val idx = ((startOffset.x / size.width.coerceAtLeast(1)) * buckets.size)
+                                .toInt()
+                                .coerceIn(0, buckets.lastIndex)
+                            scrubbedIndex = idx
+                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        },
+                        onDragCancel = { },
                         onDragEnd = { },
                         onHorizontalDrag = { change, _ ->
                             if (buckets.isEmpty()) return@detectHorizontalDragGestures
+                            change.consume()
                             val idx = ((change.position.x / size.width.coerceAtLeast(1)) * buckets.size)
                                 .toInt()
                                 .coerceIn(0, buckets.lastIndex)
@@ -619,7 +671,7 @@ private fun CashflowChartCard(
         ) {
             if (buckets.isEmpty()) return@Canvas
             val topPad = 10.dp.toPx()
-            val bottomPad = 6.dp.toPx()
+            val bottomPad = 10.dp.toPx()
             val plotHeight = (size.height - topPad - bottomPad).coerceAtLeast(1f)
             val slotW = size.width / buckets.size.toFloat()
 
@@ -683,7 +735,7 @@ private fun CashflowChartCard(
                     }
                 }
             } else {
-                // Net Cashflow Trend Line with Gradient Fill & Zero Baseline
+                // Net Cashflow Trend Line with sign-aware Gradient Fill & Zero Baseline
                 val nets = buckets.map { it.netPaisa }
                 val minVal = minOf(0L, nets.minOrNull() ?: 0L)
                 val maxVal = maxOf(0L, nets.maxOrNull() ?: 0L)
@@ -706,6 +758,9 @@ private fun CashflowChartCard(
                     Offset(slotW * idx + slotW / 2f, yFor(bucket.netPaisa))
                 }
 
+                val allNonPositive = maxVal == 0L && minVal < 0L
+                val curveTint = if (allNonPositive) outflowColor else netColor
+
                 if (points.size >= 2) {
                     val linePath = Path().apply {
                         moveTo(points.first().x, points.first().y)
@@ -722,22 +777,29 @@ private fun CashflowChartCard(
                         lineTo(points.first().x, zeroY)
                         close()
                     }
-                    drawPath(
-                        path = fillPath,
-                        brush = Brush.verticalGradient(
+                    val fillBrush = if (allNonPositive) {
+                        Brush.verticalGradient(
+                            colors = listOf(outflowColor.copy(alpha = 0.02f), outflowColor.copy(alpha = 0.28f)),
+                            startY = zeroY,
+                            endY = topPad + plotHeight,
+                        )
+                    } else {
+                        Brush.verticalGradient(
                             colors = listOf(netColor.copy(alpha = 0.28f), netColor.copy(alpha = 0.02f)),
                             startY = topPad,
-                            endY = topPad + plotHeight,
-                        ),
-                    )
+                            endY = zeroY.coerceAtLeast(topPad + 1f),
+                        )
+                    }
+                    drawPath(path = fillPath, brush = fillBrush)
                     drawPath(
                         path = linePath,
-                        color = netColor,
+                        color = curveTint,
                         style = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
                     )
                 }
 
                 points.forEachIndexed { idx, pt ->
+                    val bucket = buckets[idx]
                     val isSelected = scrubbedIndex == idx
                     if (isSelected) {
                         drawLine(
@@ -747,27 +809,29 @@ private fun CashflowChartCard(
                             strokeWidth = 1.5.dp.toPx(),
                         )
                     }
-                    val dotColor = if (buckets[idx].netPaisa >= 0L) inflowColor else outflowColor
+                    val dotColor = when {
+                        !bucket.hasActivity -> neutralDotColor
+                        bucket.netPaisa >= 0L -> inflowColor
+                        else -> outflowColor
+                    }
                     drawCircle(
                         color = dotColor,
-                        radius = if (isSelected) 5.5.dp.toPx() else 3.2.dp.toPx(),
+                        radius = if (isSelected) 5.5.dp.toPx() else if (bucket.hasActivity) 3.4.dp.toPx() else 2.2.dp.toPx(),
                         center = pt,
                     )
                 }
             }
         }
 
-        // X-axis tick labels
+        // Evenly spaced X-axis tick labels (all 12 single-letter months fit cleanly in Year mode)
         Spacer(modifier = Modifier.height(6.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            val step = if (buckets.size > 8) 2 else 1
             buckets.forEachIndexed { idx, bucket ->
-                val showLabel = idx % step == 0 || idx == buckets.lastIndex
                 Text(
-                    text = if (showLabel) bucket.shortLabel else "",
+                    text = bucket.shortLabel,
                     style = MaterialTheme.typography.labelSmall,
                     color = if (scrubbedIndex == idx) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
@@ -787,8 +851,10 @@ private fun FlowReadoutMini(
     showPlus: Boolean,
     prefs: UserPreferences,
     privacyMasked: Boolean,
+    alignment: Alignment.Horizontal,
+    modifier: Modifier = Modifier,
 ) {
-    Column {
+    Column(modifier = modifier, horizontalAlignment = alignment) {
         Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         NagareMoneyText(
             amountPaisa = amountPaisa,
@@ -809,6 +875,7 @@ private fun CategoryBreakdownCard(
     onCategoryModeChange: (Int) -> Unit,
     selectedBucketKey: String?,
     onSelectBucketKey: (String) -> Unit,
+    onClearSelection: () -> Unit,
     isDark: Boolean,
     prefs: UserPreferences,
     privacyMasked: Boolean,
@@ -846,10 +913,16 @@ private fun CategoryBreakdownCard(
     NagareCard(modifier = modifier) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("Categories", style = MaterialTheme.typography.titleSmall)
+            Text(
+                text = "Categories",
+                style = MaterialTheme.typography.titleSmall,
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
             SingleChoiceSegmentedButtonRow {
                 listOf("Outflow", "Inflow").forEachIndexed { idx, label ->
                     SegmentedButton(
@@ -859,7 +932,7 @@ private fun CategoryBreakdownCard(
                         colors = NagareThemeTokens.segmentedButtonColors(),
                         icon = {},
                     ) {
-                        Text(label, style = MaterialTheme.typography.labelMedium)
+                        Text(label, style = MaterialTheme.typography.labelMedium, maxLines = 1)
                     }
                 }
             }
@@ -877,98 +950,110 @@ private fun CategoryBreakdownCard(
 
         Spacer(modifier = Modifier.height(16.dp))
 
-        // Centered Interactive Donut Canvas
+        // Centered Interactive Donut Canvas with strictly bounded inner-hole readout
         Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(196.dp),
+            modifier = Modifier.fillMaxWidth(),
             contentAlignment = Alignment.Center,
         ) {
-            val view = LocalView.current
-            Canvas(
-                modifier = Modifier
-                    .size(192.dp)
-                    .pointerInput(slices) {
-                        detectTapGestures { tap ->
-                            val cx = size.width / 2f
-                            val cy = size.height / 2f
-                            val dx = tap.x - cx
-                            val dy = tap.y - cy
-                            val dist = hypot(dx, dy)
-                            val outerR = minOf(cx, cy)
-                            val innerR = outerR * 0.42f
-                            if (dist in innerR..outerR) {
-                                // 0 deg at 12 o'clock, clockwise
-                                var deg = (atan2(dy.toDouble(), dx.toDouble()) * 180.0 / PI + 90.0).toFloat()
-                                if (deg < 0f) deg += 360f
-                                val hit = slices.firstOrNull { deg >= it.startDeg && deg <= it.startDeg + it.sweepDeg }
-                                if (hit != null) {
-                                    onSelectBucketKey(hit.row.bucketKey)
-                                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            Box(
+                modifier = Modifier.size(196.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                val view = LocalView.current
+                Canvas(
+                    modifier = Modifier
+                        .size(196.dp)
+                        .pointerInput(slices, selectedBucketKey) {
+                            detectTapGestures { tap ->
+                                val cx = size.width / 2f
+                                val cy = size.height / 2f
+                                val dx = tap.x - cx
+                                val dy = tap.y - cy
+                                val dist = hypot(dx, dy)
+                                val outerR = minOf(cx, cy)
+                                val selectedStrokePx = 30.dp.toPx()
+                                val innerR = (outerR - selectedStrokePx - 6.dp.toPx()).coerceAtLeast(outerR * 0.52f)
+                                if (dist < innerR) {
+                                    if (selectedBucketKey != null) {
+                                        onClearSelection()
+                                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                    }
+                                } else if (dist <= outerR) {
+                                    // 0 deg at 12 o'clock, clockwise, normalized [0, 360)
+                                    val rawDeg = (atan2(dy.toDouble(), dx.toDouble()) * 180.0 / PI + 90.0).toFloat()
+                                    val deg = ((rawDeg % 360f) + 360f) % 360f
+                                    val hit = slices.firstOrNull { deg >= it.startDeg && deg < it.startDeg + it.sweepDeg }
+                                        ?: slices.lastOrNull()
+                                    if (hit != null) {
+                                        onSelectBucketKey(hit.row.bucketKey)
+                                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                    }
                                 }
                             }
-                        }
-                    },
-            ) {
-                val baseStroke = 24.dp.toPx()
-                val selectedStroke = 30.dp.toPx()
-                val gapDeg = if (slices.size > 1) 2.5f else 0f
-                val inset = selectedStroke / 2f + 2.dp.toPx()
-                val arcSize = Size(size.width - inset * 2f, size.height - inset * 2f)
-                val topLeft = Offset(inset, inset)
+                        },
+                ) {
+                    val baseStroke = 24.dp.toPx()
+                    val selectedStroke = 30.dp.toPx()
+                    val gapDeg = if (slices.size > 1) 2.5f else 0f
+                    val inset = selectedStroke / 2f + 2.dp.toPx()
+                    val arcSize = Size(size.width - inset * 2f, size.height - inset * 2f)
+                    val topLeft = Offset(inset, inset)
 
-                slices.forEach { slice ->
-                    val isSelected = selectedBucketKey == slice.row.bucketKey
-                    val isDimmed = selectedBucketKey != null && !isSelected
-                    val strokeW = if (isSelected) selectedStroke else baseStroke
-                    val drawSweep = (slice.sweepDeg - gapDeg).coerceAtLeast(1.5f)
-                    drawArc(
-                        color = slice.color.copy(alpha = if (isDimmed) 0.30f else 1f),
-                        startAngle = slice.startDeg - 90f + gapDeg / 2f,
-                        sweepAngle = drawSweep,
-                        useCenter = false,
-                        topLeft = topLeft,
-                        size = arcSize,
-                        style = Stroke(width = strokeW, cap = StrokeCap.Butt),
-                    )
+                    slices.forEach { slice ->
+                        val isSelected = selectedBucketKey == slice.row.bucketKey
+                        val isDimmed = selectedBucketKey != null && !isSelected
+                        val strokeW = if (isSelected) selectedStroke else baseStroke
+                        val drawSweep = (slice.sweepDeg - gapDeg).coerceAtLeast(1.5f)
+                        drawArc(
+                            color = slice.color.copy(alpha = if (isDimmed) 0.30f else 1f),
+                            startAngle = slice.startDeg - 90f + gapDeg / 2f,
+                            sweepAngle = drawSweep,
+                            useCenter = false,
+                            topLeft = topLeft,
+                            size = arcSize,
+                            style = Stroke(width = strokeW, cap = StrokeCap.Butt),
+                        )
+                    }
                 }
-            }
 
-            // Donut Center Readout
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.padding(horizontal = 36.dp),
-            ) {
-                Text(
-                    text = selectedRow?.categoryName ?: if (categoryModeIndex == 0) "Total Outflow" else "Total Inflow",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                NagareMoneyText(
-                    amountPaisa = selectedRow?.totalPaisa ?: totalPaisa,
-                    style = NagareThemeTokens.numeric.moneyRow,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    showZeroDecimals = prefs.showZeroDecimalsOnSummary,
-                    groupingStyle = prefs.groupingStyle,
-                    privacyMasked = privacyMasked,
-                )
-                selectedRow?.let { sel ->
-                    val pct = ((sel.totalPaisa.toDouble() / totalPaisa.coerceAtLeast(1L).toDouble()) * 100.0).roundToInt()
+                // Strictly constrained within the donut inner hole (<= 112.dp)
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.widthIn(max = 112.dp),
+                ) {
                     Text(
-                        text = "$pct% · ${sel.txnCount} ${if (sel.txnCount == 1) "entry" else "entries"}",
+                        text = selectedRow?.categoryName ?: if (categoryModeIndex == 0) "Total Outflow" else "Total Inflow",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center,
                     )
+                    NagareMoneyText(
+                        amountPaisa = selectedRow?.totalPaisa ?: totalPaisa,
+                        style = NagareThemeTokens.numeric.moneyRow,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        showZeroDecimals = prefs.showZeroDecimalsOnSummary,
+                        groupingStyle = prefs.groupingStyle,
+                        privacyMasked = privacyMasked,
+                    )
+                    selectedRow?.let { sel ->
+                        val pct = ((sel.totalPaisa.toDouble() / totalPaisa.coerceAtLeast(1L).toDouble()) * 100.0).roundToInt()
+                        Text(
+                            text = if (privacyMasked) "••% · ${sel.txnCount}" else "$pct% · ${sel.txnCount}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                        )
+                    }
                 }
             }
         }
 
         Spacer(modifier = Modifier.height(14.dp))
 
-        // Ranked Category Breakdown Rows with direct Drill-Down to Ledger
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        // Ranked Category Breakdown Rows with >=48dp Drill-Down to Ledger
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             slices.forEach { slice ->
                 val isSelected = selectedBucketKey == slice.row.bucketKey
                 Surface(
@@ -982,7 +1067,7 @@ private fun CategoryBreakdownCard(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 8.dp, vertical = 8.dp),
+                            .padding(start = 8.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
@@ -1000,7 +1085,11 @@ private fun CategoryBreakdownCard(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                text = "${slice.pct}% · ${slice.row.txnCount} ${if (slice.row.txnCount == 1) "entry" else "entries"}",
+                                text = if (privacyMasked) {
+                                    "••% · ${slice.row.txnCount} ${if (slice.row.txnCount == 1) "entry" else "entries"}"
+                                } else {
+                                    "${slice.pct}% · ${slice.row.txnCount} ${if (slice.row.txnCount == 1) "entry" else "entries"}"
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -1016,7 +1105,7 @@ private fun CategoryBreakdownCard(
                         if (slice.row.categoryId != null) {
                             IconButton(
                                 onClick = { onDrillDown(slice.row) },
-                                modifier = Modifier.size(36.dp),
+                                modifier = Modifier.size(48.dp),
                             ) {
                                 Icon(
                                     imageVector = Icons.Outlined.ChevronRight,
@@ -1024,6 +1113,8 @@ private fun CategoryBreakdownCard(
                                     tint = MaterialTheme.colorScheme.primary,
                                 )
                             }
+                        } else {
+                            Spacer(modifier = Modifier.size(48.dp))
                         }
                     }
                 }
@@ -1054,7 +1145,7 @@ private fun RankedBarRow(
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(label, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -1095,9 +1186,15 @@ private fun AccountDistributionCard(
     privacyMasked: Boolean,
     modifier: Modifier = Modifier,
 ) {
+    val semantic = NagareThemeTokens.semantic
+    // Precompute stable account->color mapping so bar segment and legend dot ALWAYS match
+    val colorByAccountId = remember(accounts, isDark) {
+        accounts.mapIndexed { idx, acct ->
+            acct.id to categoryTokenColor(acct.colorToken, idx, isDark)
+        }.toMap()
+    }
     val positiveAccounts = remember(accounts) { accounts.filter { it.balancePaisa > 0L } }
     val positiveTotal = remember(positiveAccounts) { positiveAccounts.sumOf { it.balancePaisa } }
-    val semantic = NagareThemeTokens.semantic
 
     NagareCard(modifier = modifier) {
         NagareSectionHeader(title = "ACCOUNT DISTRIBUTION")
@@ -1111,26 +1208,28 @@ private fun AccountDistributionCard(
                     .clip(RoundedCornerShape(999.dp)),
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                positiveAccounts.forEachIndexed { idx, acct ->
+                positiveAccounts.forEach { acct ->
                     val weight = (acct.balancePaisa.toFloat() / positiveTotal.toFloat()).coerceAtLeast(0.03f)
+                    val segColor = colorByAccountId[acct.id] ?: MaterialTheme.colorScheme.primary
                     Box(
                         modifier = Modifier
                             .weight(weight)
                             .height(10.dp)
-                            .background(categoryTokenColor(acct.colorToken, idx, isDark)),
+                            .background(segColor),
                     )
                 }
             }
             Spacer(modifier = Modifier.height(12.dp))
         }
 
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            accounts.forEachIndexed { idx, acct ->
-                val color = if (acct.balancePaisa < 0L) semantic.outflow else categoryTokenColor(acct.colorToken, idx, isDark)
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            accounts.forEach { acct ->
+                val color = if (acct.balancePaisa < 0L) semantic.outflow else (colorByAccountId[acct.id] ?: MaterialTheme.colorScheme.primary)
                 val shareText = when {
+                    privacyMasked -> "••% share"
                     acct.balancePaisa < 0L -> "Overdrawn"
-                    positiveTotal <= 0L -> "0%"
-                    else -> "${((acct.balancePaisa.toDouble() / positiveTotal.toDouble()) * 100.0).roundToInt()}%"
+                    positiveTotal <= 0L -> "0% share"
+                    else -> "${((acct.balancePaisa.toDouble() / positiveTotal.toDouble()) * 100.0).roundToInt()}% share"
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1138,19 +1237,19 @@ private fun AccountDistributionCard(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Box(modifier = Modifier.size(10.dp).clip(CircleShape).background(color))
-                    Text(
-                        text = acct.name,
-                        style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.weight(1f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = shareText,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (acct.balancePaisa < 0L) semantic.outflow else MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = acct.name,
+                            style = MaterialTheme.typography.bodyMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = shareText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (acct.balancePaisa < 0L && !privacyMasked) semantic.outflow else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                     NagareMoneyText(
                         amountPaisa = acct.balancePaisa,
                         style = NagareThemeTokens.numeric.moneyMicro,
@@ -1188,7 +1287,6 @@ private fun buildContinuousBuckets(
             )
         }
         PeriodKind.MONTH -> {
-            // Group into 4-5 crisp weekly buckets covering the entire month
             val result = mutableListOf<ChartBucket>()
             var cursor = startDate
             var idx = 1

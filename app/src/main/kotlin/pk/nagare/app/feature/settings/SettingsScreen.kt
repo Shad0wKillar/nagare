@@ -33,6 +33,8 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -60,6 +62,10 @@ import pk.nagare.app.ui.components.NagareStatusPill
 import pk.nagare.app.ui.theme.NagareThemeTokens
 import pk.nagare.app.ui.theme.ThemeMode
 import pk.nagare.core.model.NumberGroupingStyle
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 private val ThemeOptions = listOf(
     ThemeMode.DARK to "Dark",
@@ -72,16 +78,21 @@ private val GroupingOptions = listOf(
     NumberGroupingStyle.SOUTH_ASIAN to "1,45,000",
 )
 
+private val BackupDateFmt = DateTimeFormatter.ofPattern("dd MMM yyyy · hh:mm a", Locale.US)
+    .withZone(ZoneId.of("Asia/Karachi"))
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
     container: AppContainer,
     prefs: UserPreferences,
+    snackbarHostState: SnackbarHostState,
     onSetThemeMode: (ThemeMode) -> Unit,
     onSetPrivacyOnLaunch: (Boolean) -> Unit,
     onSetGroupingStyle: (NumberGroupingStyle) -> Unit,
     onSetShowZeroDecimals: (Boolean) -> Unit,
     onShowMessage: (String) -> Unit,
+    onDataRestored: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -91,6 +102,7 @@ fun SettingsScreen(
 
     var roadmapDialogTopic by rememberSaveable { mutableStateOf<String?>(null) }
     var isBackingUp by remember { mutableStateOf(false) }
+    var isValidatingBackup by remember { mutableStateOf(false) }
     var isRestoring by remember { mutableStateOf(false) }
     var pendingRestorePreview by remember { mutableStateOf<BackupPreview?>(null) }
 
@@ -100,7 +112,8 @@ fun SettingsScreen(
     val restoreFileLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
+        if (uri == null || isValidatingBackup || isRestoring) return@rememberLauncherForActivityResult
+        isValidatingBackup = true
         scope.launch {
             runCatching {
                 BackupManager.parseAndValidateBackup(context, uri)
@@ -109,12 +122,16 @@ fun SettingsScreen(
             }.onFailure { err ->
                 onShowMessage(err.message ?: "Invalid backup file")
             }
+            isValidatingBackup = false
         }
     }
+
+    val backupBusy = isBackingUp || isValidatingBackup || isRestoring
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
         containerColor = MaterialTheme.colorScheme.background,
+        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         topBar = {
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -219,7 +236,7 @@ fun SettingsScreen(
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "Export or restore your full double-entry ledger, accounts, IOUs, and custom SMS rules locally. Nothing leaves your phone unless you share it.",
+                            text = "Export or restore your full double-entry ledger, accounts, IOUs, and custom SMS rules locally. Android cloud Auto Backup is disabled for privacy, so export regularly.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -229,9 +246,9 @@ fun SettingsScreen(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             OutlinedButton(
-                                enabled = !isBackingUp && !isRestoring,
+                                enabled = !backupBusy,
                                 onClick = {
-                                    if (isBackingUp) return@OutlinedButton
+                                    if (backupBusy) return@OutlinedButton
                                     isBackingUp = true
                                     scope.launch {
                                         runCatching {
@@ -246,6 +263,7 @@ fun SettingsScreen(
                                 },
                                 modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                                 shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                             ) {
                                 if (isBackingUp) {
                                     CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
@@ -253,23 +271,28 @@ fun SettingsScreen(
                                     Icon(Icons.Outlined.FileDownload, contentDescription = null, modifier = Modifier.size(18.dp))
                                 }
                                 Spacer(modifier = Modifier.size(6.dp))
-                                Text("Export JSON")
+                                Text("Export JSON", maxLines = 1, softWrap = false)
                             }
                             OutlinedButton(
-                                enabled = !isBackingUp && !isRestoring,
+                                enabled = !backupBusy,
                                 onClick = {
                                     restoreFileLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
                                 },
                                 modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                                 shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                             ) {
-                                if (isRestoring) {
+                                if (isValidatingBackup || isRestoring) {
                                     CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                                 } else {
                                     Icon(Icons.Outlined.FileUpload, contentDescription = null, modifier = Modifier.size(18.dp))
                                 }
                                 Spacer(modifier = Modifier.size(6.dp))
-                                Text("Restore JSON")
+                                Text(
+                                    text = if (isValidatingBackup) "Checking..." else "Restore JSON",
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
                             }
                         }
                     }
@@ -342,15 +365,19 @@ fun SettingsScreen(
     }
 
     pendingRestorePreview?.let { preview ->
+        val exportedLabel = remember(preview.snapshot.exportedAtEpochMs) {
+            BackupDateFmt.format(Instant.ofEpochMilli(preview.snapshot.exportedAtEpochMs))
+        }
         AlertDialog(
             onDismissRequest = { if (!isRestoring) pendingRestorePreview = null },
             title = { Text("Restore Local Backup?") },
             text = {
                 Text(
-                    "Verified balanced backup containing ${preview.activeAccountCount} accounts, " +
+                    "Backup date: $exportedLabel\n\n" +
+                        "Verified balanced snapshot with ${preview.activeAccountCount} accounts, " +
                         "${preview.activeTransactionCount} transactions, ${preview.peopleCount} people, and " +
                         "${preview.customRuleCount} custom SMS rules.\n\n" +
-                        "Restoring will replace all local data on this device.",
+                        "Restoring will replace all local ledger data on this device.",
                 )
             },
             confirmButton = {
@@ -360,9 +387,10 @@ fun SettingsScreen(
                         isRestoring = true
                         scope.launch {
                             runCatching {
-                                BackupManager.restoreAtomic(container.database, preview.snapshot)
+                                BackupManager.restoreAtomic(context, container.database, preview.snapshot)
                             }.onSuccess {
                                 pendingRestorePreview = null
+                                onDataRestored()
                                 onShowMessage("Restored ${preview.activeTransactionCount} transactions")
                             }.onFailure { err ->
                                 onShowMessage(err.message ?: "Restore failed")
@@ -371,7 +399,13 @@ fun SettingsScreen(
                         }
                     },
                 ) {
-                    Text(if (isRestoring) "Restoring..." else "Restore", color = semantic.outflow)
+                    if (isRestoring) {
+                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                        Spacer(modifier = Modifier.size(6.dp))
+                        Text("Restoring...")
+                    } else {
+                        Text("Restore", color = semantic.outflow)
+                    }
                 }
             },
             dismissButton = {

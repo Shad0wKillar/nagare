@@ -57,6 +57,8 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -205,6 +207,8 @@ fun CaptureHubScreen(
     container: AppContainer,
     categories: List<CategoryEntity>,
     groupingStyle: NumberGroupingStyle,
+    snackbarHostState: SnackbarHostState,
+    onDeleteWithUndo: (TransactionSummaryRow) -> Unit,
     onShowMessage: (String) -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
@@ -303,6 +307,7 @@ fun CaptureHubScreen(
     Scaffold(
         modifier = modifier.fillMaxSize(),
         containerColor = MaterialTheme.colorScheme.background,
+        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         topBar = {
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -383,13 +388,7 @@ fun CaptureHubScreen(
                                             onShowMessage("Annotated ${txn.merchant ?: txn.accountName}")
                                         }
                                     },
-                                    onDelete = {
-                                        scope.launch {
-                                            runCatching { container.ledgerRepository.softDeleteTransaction(txn.id) }
-                                                .onSuccess { onShowMessage("Removed captured entry") }
-                                                .onFailure { err -> onShowMessage(err.message ?: "Delete failed") }
-                                        }
-                                    },
+                                    onDelete = { onDeleteWithUndo(txn) },
                                     modifier = Modifier.padding(horizontal = 16.dp),
                                 )
                             }
@@ -958,9 +957,15 @@ private fun NeedsNoteReviewCard(
     // Keep note blank by default unless already set; merchant stays visible in title + placeholder
     var noteText by rememberSaveable(txn.id) { mutableStateOf(txn.note.orEmpty()) }
     var selectedCategoryId by rememberSaveable(txn.id) { mutableStateOf(txn.categoryId) }
-    val relevantCats = remember(categories, txn.type) {
+    val relevantCats = remember(categories, txn.type, selectedCategoryId) {
         val kind = if (txn.type == TransactionType.INFLOW.name) "INCOME" else "EXPENSE"
-        categories.filter { it.kind == kind }
+        val filtered = categories.filter { it.kind == kind }
+        // Place pre-selected category first so user immediately sees it selected without scrolling
+        if (selectedCategoryId != null) {
+            filtered.sortedByDescending { it.id == selectedCategoryId }
+        } else {
+            filtered
+        }
     }
     val timeLabel = remember(txn.occurredAtEpochMs) {
         Instant.ofEpochMilli(txn.occurredAtEpochMs).atZone(KarachiZone).format(ReviewTimeFormatter)
@@ -978,12 +983,12 @@ private fun NeedsNoteReviewCard(
     NagareCard(modifier = modifier) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "${txn.accountName} · ${txn.source} · $timeLabel",
+                    text = "${txn.accountName} · $timeLabel",
                     style = MaterialTheme.typography.labelSmall,
                     color = semantic.attention,
                     maxLines = 1,

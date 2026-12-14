@@ -68,9 +68,12 @@ import pk.nagare.app.ui.components.toRowModel
 import pk.nagare.app.ui.theme.NagareThemeTokens
 import pk.nagare.core.database.dao.AccountWithBalanceRow
 import pk.nagare.core.database.dao.TransactionSummaryRow
+import pk.nagare.core.database.entity.CategoryEntity
 import pk.nagare.core.database.repository.NagareLedgerRepository
+import pk.nagare.core.ledger.PostingEngine
 import pk.nagare.core.model.KarachiCalendar
 import pk.nagare.core.model.PeriodKind
+import pk.nagare.core.model.PeriodRange
 import pk.nagare.core.model.TransactionType
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
@@ -80,17 +83,26 @@ private val LedgerTypeFilters = listOf("All", "Outflow", "Inflow", "Transfer", "
 private val LedgerDateFilters = listOf("This Month", "Last Month", "This Year", "All Time")
 private val DayHeaderFmt = DateTimeFormatter.ofPattern("EEE, dd MMM", Locale.US)
 
+data class LedgerJumpRequest(
+    val nonce: Long,
+    val accountId: String? = null,
+    val categoryId: String? = null,
+    val categoryName: String? = null,
+    val typeFilter: String = "All",
+    val dateFilter: String = "This Month",
+    val customStartEpochMs: Long? = null,
+    val customEndExclusiveEpochMs: Long? = null,
+    val customDateLabel: String? = null,
+)
+
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun LedgerScreen(
     listState: LazyListState,
     ledgerRepo: NagareLedgerRepository,
     accounts: List<AccountWithBalanceRow>,
-    initialAccountFilterId: String?,
-    initialCategoryFilterId: String? = null,
-    initialCategoryFilterName: String? = null,
-    initialTypeFilter: String? = null,
-    initialDateFilter: String? = null,
+    categories: List<CategoryEntity>,
+    jumpRequest: LedgerJumpRequest?,
     onClearExternalFilter: () -> Unit,
     prefs: UserPreferences,
     privacyMasked: Boolean,
@@ -111,30 +123,45 @@ fun LedgerScreen(
     var selectedDateFilter by rememberSaveable { mutableStateOf("This Month") }
     var selectedAccountId by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedCategoryId by rememberSaveable { mutableStateOf<String?>(null) }
-    var selectedCategoryName by rememberSaveable { mutableStateOf<String?>(null) }
+    var selectedCategoryFallbackName by rememberSaveable { mutableStateOf<String?>(null) }
+    var customStartEpochMs by rememberSaveable { mutableStateOf<Long?>(null) }
+    var customEndExclusiveEpochMs by rememberSaveable { mutableStateOf<Long?>(null) }
+    var customDateLabel by rememberSaveable { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(initialAccountFilterId, initialCategoryFilterId, initialTypeFilter, initialDateFilter) {
-        val hasJump = initialAccountFilterId != null ||
-            initialCategoryFilterId != null ||
-            initialTypeFilter != null ||
-            initialDateFilter != null
-        if (hasJump) {
-            selectedAccountId = initialAccountFilterId
-            selectedCategoryId = initialCategoryFilterId
-            selectedCategoryName = initialCategoryFilterName
-            if (initialTypeFilter != null) selectedTypeFilter = initialTypeFilter
-            if (initialDateFilter != null) selectedDateFilter = initialDateFilter
+    LaunchedEffect(jumpRequest?.nonce) {
+        if (jumpRequest != null) {
+            query = ""
+            selectedAccountId = jumpRequest.accountId
+            selectedCategoryId = jumpRequest.categoryId
+            selectedCategoryFallbackName = jumpRequest.categoryName
+            selectedTypeFilter = jumpRequest.typeFilter
+            selectedDateFilter = jumpRequest.dateFilter
+            customStartEpochMs = jumpRequest.customStartEpochMs
+            customEndExclusiveEpochMs = jumpRequest.customEndExclusiveEpochMs
+            customDateLabel = jumpRequest.customDateLabel
             onClearExternalFilter()
         }
     }
 
+    val selectedCategoryName = remember(categories, selectedCategoryId, selectedCategoryFallbackName) {
+        selectedCategoryId?.let { id ->
+            categories.firstOrNull { it.id == id }?.name ?: selectedCategoryFallbackName
+        }
+    }
+
     val today = remember { LocalDate.now(KarachiCalendar.ZONE) }
-    val dateRange = remember(selectedDateFilter, today) {
-        when (selectedDateFilter) {
-            "This Month" -> KarachiCalendar.rangeFor(PeriodKind.MONTH, today, 0)
-            "Last Month" -> KarachiCalendar.rangeFor(PeriodKind.MONTH, today, -1)
-            "This Year" -> KarachiCalendar.rangeFor(PeriodKind.YEAR, today, 0)
-            else -> null
+    val dateRange = remember(selectedDateFilter, customStartEpochMs, customEndExclusiveEpochMs, customDateLabel, today) {
+        val cStart = customStartEpochMs
+        val cEnd = customEndExclusiveEpochMs
+        if (cStart != null && cEnd != null) {
+            PeriodRange(cStart, cEnd, customDateLabel ?: selectedDateFilter)
+        } else {
+            when (selectedDateFilter) {
+                "This Month" -> KarachiCalendar.rangeFor(PeriodKind.MONTH, today, 0)
+                "Last Month" -> KarachiCalendar.rangeFor(PeriodKind.MONTH, today, -1)
+                "This Year" -> KarachiCalendar.rangeFor(PeriodKind.YEAR, today, 0)
+                else -> null
+            }
         }
     }
 
@@ -250,17 +277,19 @@ fun LedgerScreen(
         }
     }
 
+    val activeDateLabel = customDateLabel ?: selectedDateFilter
     val hasActiveFilter = query.isNotBlank() ||
         selectedTypeFilter != "All" ||
         selectedAccountId != null ||
         selectedCategoryId != null ||
+        customStartEpochMs != null ||
         selectedDateFilter != "This Month"
     val emptyTitle = when {
-        selectedCategoryName != null -> "No ${selectedCategoryName} entries in $selectedDateFilter"
+        selectedCategoryName != null -> "No $selectedCategoryName entries in $activeDateLabel"
         query.isNotBlank() && selectedTypeFilter != "All" -> "No $selectedTypeFilter entries match \"$query\""
         query.isNotBlank() -> "No entries match \"$query\""
-        selectedTypeFilter != "All" -> "No $selectedTypeFilter entries in $selectedDateFilter"
-        else -> "No statement entries in $selectedDateFilter"
+        selectedTypeFilter != "All" -> "No $selectedTypeFilter entries in $activeDateLabel"
+        else -> "No statement entries in $activeDateLabel"
     }
 
     LazyColumn(
@@ -336,8 +365,15 @@ fun LedgerScreen(
                     FilterChip(
                         selected = true,
                         onClick = {
-                            val nextIdx = (LedgerDateFilters.indexOf(selectedDateFilter) + 1) % LedgerDateFilters.size
-                            selectedDateFilter = LedgerDateFilters[nextIdx]
+                            if (customStartEpochMs != null) {
+                                customStartEpochMs = null
+                                customEndExclusiveEpochMs = null
+                                customDateLabel = null
+                                selectedDateFilter = "This Month"
+                            } else {
+                                val nextIdx = (LedgerDateFilters.indexOf(selectedDateFilter) + 1) % LedgerDateFilters.size
+                                selectedDateFilter = LedgerDateFilters[nextIdx]
+                            }
                         },
                         colors = NagareThemeTokens.filterChipColors(),
                         leadingIcon = {
@@ -347,7 +383,7 @@ fun LedgerScreen(
                                 modifier = Modifier.size(16.dp),
                             )
                         },
-                        label = { Text(selectedDateFilter) },
+                        label = { Text(activeDateLabel) },
                     )
                 }
                 if (selectedCategoryId != null) {
@@ -356,7 +392,7 @@ fun LedgerScreen(
                             selected = true,
                             onClick = {
                                 selectedCategoryId = null
-                                selectedCategoryName = null
+                                selectedCategoryFallbackName = null
                             },
                             colors = NagareThemeTokens.filterChipColors(),
                             trailingIcon = {
@@ -392,7 +428,22 @@ fun LedgerScreen(
                 items(LedgerTypeFilters, key = { it }, contentType = { "chip" }) { label ->
                     FilterChip(
                         selected = selectedTypeFilter == label,
-                        onClick = { selectedTypeFilter = label },
+                        onClick = {
+                            selectedTypeFilter = label
+                            // Clear incompatible category when switching to Transfer/IOU or opposite kind
+                            val activeCatId = selectedCategoryId
+                            if (activeCatId != null && activeCatId != PostingEngine.FEE_CATEGORY_ID) {
+                                val catKind = categories.firstOrNull { it.id == activeCatId }?.kind
+                                val incompatible = label == "Transfer" ||
+                                    label == "IOU" ||
+                                    (label == "Inflow" && catKind == "EXPENSE") ||
+                                    (label == "Outflow" && catKind == "INCOME")
+                                if (incompatible) {
+                                    selectedCategoryId = null
+                                    selectedCategoryFallbackName = null
+                                }
+                            }
+                        },
                         colors = NagareThemeTokens.filterChipColors(),
                         label = { Text(label) },
                     )
@@ -466,7 +517,10 @@ fun LedgerScreen(
                                 selectedTypeFilter = "All"
                                 selectedAccountId = null
                                 selectedCategoryId = null
-                                selectedCategoryName = null
+                                selectedCategoryFallbackName = null
+                                customStartEpochMs = null
+                                customEndExclusiveEpochMs = null
+                                customDateLabel = null
                                 selectedDateFilter = "This Month"
                             } else {
                                 onOpenQuickAdd(QuickAddType.OUTFLOW)

@@ -565,7 +565,14 @@ interface TransactionDao {
           AND (:includeAdjustments = 1 OR t.entryKind = 'BUSINESS')
           AND (:accountId IS NULL OR t.accountId = :accountId OR t.counterAccountId = :accountId)
           AND (:type IS NULL OR t.type = :type)
-          AND (:categoryId IS NULL OR t.categoryId = :categoryId)
+          AND (
+              :categoryId IS NULL
+              OR t.categoryId = :categoryId
+              OR EXISTS (
+                  SELECT 1 FROM postings pc
+                  WHERE pc.transactionId = t.id AND pc.categoryId = :categoryId
+              )
+          )
           AND (:personId IS NULL OR t.personId = :personId)
           AND (:needsNoteOnly = 0 OR t.needsNote = 1)
           AND (:startEpochMs IS NULL OR t.occurredAtEpochMs >= :startEpochMs)
@@ -943,6 +950,9 @@ interface BackupDao {
 
     @Query("DELETE FROM captured_event_transaction_links")
     suspend fun clearCapturedEventLinks()
+
+    @Query("DELETE FROM raw_captured_events")
+    suspend fun clearRawCapturedEvents()
 
     @Query("DELETE FROM transaction_revisions")
     suspend fun clearTransactionRevisions()

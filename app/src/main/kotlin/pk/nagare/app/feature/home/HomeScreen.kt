@@ -321,9 +321,13 @@ fun HomeScreen(
                                         groupingStyle = prefs.groupingStyle,
                                     )
                                 }
-                                val leadLabel = preview.merchant?.takeIf { it.isNotBlank() } ?: preview.accountName
+                                val subtitleText = if (!preview.merchant.isNullOrBlank()) {
+                                    "${preview.merchant} · $amtLabel · ${preview.accountName}"
+                                } else {
+                                    "${preview.accountName} · $amtLabel"
+                                }
                                 Text(
-                                    text = "$leadLabel · $amtLabel · ${preview.accountName}",
+                                    text = subtitleText,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
