@@ -5,6 +5,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -46,6 +48,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -75,6 +78,7 @@ private val HomePeriods = listOf(
     PeriodKind.YEAR to "Year",
 )
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun HomeScreen(
     listState: LazyListState,
@@ -146,9 +150,9 @@ fun HomeScreen(
                     privacyMasked = privacyMasked,
                 )
                 Spacer(modifier = Modifier.height(10.dp))
-                Row(
+                FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     if (netIouPaisa != 0L) {
                         val iouColor = if (netIouPaisa > 0L) semantic.iouReceivable else semantic.iouPayable
@@ -222,6 +226,8 @@ fun HomeScreen(
                                     text = account.name,
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                                 if (hasDrift) {
                                     Box(
@@ -304,11 +310,13 @@ fun HomeScreen(
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
                             latestNeedsNote?.let { preview ->
+                                val amtLabel = if (privacyMasked) "Rs.\u00A0•••••" else MoneyFormatter.format(preview.amountPaisa, groupingStyle = prefs.groupingStyle)
                                 Text(
-                                    text = "${preview.accountName} · ${MoneyFormatter.format(preview.amountPaisa, groupingStyle = prefs.groupingStyle)} · ${preview.merchant ?: "Tap to review"}",
+                                    text = "${preview.accountName} · $amtLabel · ${preview.merchant ?: "Tap to review"}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
                         }

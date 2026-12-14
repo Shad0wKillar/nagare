@@ -76,9 +76,10 @@ object KeypadMath {
         if (trimmed.isEmpty()) return Evaluation(expression = "", paisa = 0L, hasOperator = false)
 
         val cleaned = trimmed.trimEnd('+', '-', '.')
-        if (cleaned.isEmpty()) return Evaluation(expression = trimmed, paisa = 0L, hasOperator = false)
+        val hasTrailingToken = trimmed.endsWith('+') || trimmed.endsWith('-') || trimmed.endsWith('.')
+        if (cleaned.isEmpty()) return Evaluation(expression = trimmed, paisa = 0L, hasOperator = hasTrailingToken)
 
-        val hasOperator = cleaned.indexOfAny(charArrayOf('+', '-'), startIndex = 1) >= 0
+        val hasOperator = hasTrailingToken || cleaned.indexOfAny(charArrayOf('+', '-'), startIndex = 1) >= 0
 
         var total = 0L
         var sign = 1L

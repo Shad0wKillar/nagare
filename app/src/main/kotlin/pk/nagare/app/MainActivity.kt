@@ -231,6 +231,13 @@ fun NagareAppShell(
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
+    fun showToast(message: String) {
+        scope.launch {
+            snackbarHostState.currentSnackbarData?.dismiss()
+            snackbarHostState.showSnackbar(message = message, duration = SnackbarDuration.Short)
+        }
+    }
+
     fun handleDeleteWithUndo(txn: TransactionSummaryRow) {
         scope.launch {
             runCatching {
@@ -240,14 +247,14 @@ fun NagareAppShell(
                 val res = snackbarHostState.showSnackbar(
                     message = "Deleted ${txn.note ?: txn.merchant ?: txn.type ?: "entry"}",
                     actionLabel = "UNDO",
-                    duration = SnackbarDuration.Short,
+                    duration = SnackbarDuration.Long,
                 )
                 if (res == SnackbarResult.ActionPerformed) {
                     runCatching { ledgerRepo.restoreTransaction(txn.id) }
-                        .onFailure { err -> snackbarHostState.showSnackbar(err.message ?: "Restore failed") }
+                        .onFailure { err -> showToast(err.message ?: "Restore failed") }
                 }
             }.onFailure { err ->
-                snackbarHostState.showSnackbar(err.message ?: "Cannot delete transaction")
+                showToast(err.message ?: "Cannot delete transaction")
             }
         }
     }
@@ -414,7 +421,7 @@ fun NagareAppShell(
                                 onOpenQuickAdd = { quickAddInitialType = it },
                                 onSelectTransaction = { selectedTransaction = it },
                                 onDeleteWithUndo = ::handleDeleteWithUndo,
-                                onShowMessage = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } },
+                                onShowMessage = ::showToast,
                             )
                             NagareTab.INSIGHTS -> InsightsScreen(
                                 listState = insightsListState,
@@ -432,7 +439,7 @@ fun NagareAppShell(
                                 prefs = prefs,
                                 privacyMasked = privacyMasked,
                                 onOpenQuickAdd = { quickAddInitialType = it },
-                                onShowMessage = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } },
+                                onShowMessage = ::showToast,
                             )
                         }
                     }
@@ -475,7 +482,7 @@ fun NagareAppShell(
             onDismiss = { quickAddInitialType = null },
             onSaved = { msg ->
                 quickAddInitialType = null
-                scope.launch { snackbarHostState.showSnackbar(msg) }
+                showToast(msg)
             },
         )
     }
@@ -497,7 +504,7 @@ fun NagareAppShell(
                         clearNeedsNote = true,
                     )
                     selectedTransaction = null
-                    snackbarHostState.showSnackbar("Updated note & category")
+                    showToast("Updated note & category")
                 }
             },
             onDelete = { txnId ->

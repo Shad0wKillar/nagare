@@ -97,12 +97,17 @@ fun TransactionSummaryRow.toRowModel(runningBalancePaisa: Long? = null): Transac
         accountName
     }
     val metaParts = buildList {
-        categoryName?.let { add(it) }
-        add(acctPart)
+        if (!categoryName.isNullOrBlank() && !categoryName.equals(titleText, ignoreCase = true)) {
+            add(categoryName!!)
+        }
+        if (acctPart != titleText) {
+            add(acctPart)
+        } else {
+            add("Transfer")
+        }
         if (personName != null && !titleText.contains(personName!!, ignoreCase = true)) {
             add(personName!!)
         }
-        add(timeStr)
     }
     val signedPaisa = when (type) {
         TransactionType.INFLOW.name -> amountPaisa
@@ -245,13 +250,26 @@ fun TransactionItemRow(
                         )
                     }
                 }
-                Text(
-                    text = model.subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = model.subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    Text(
+                        text = "· ${model.timeLabel}",
+                        style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                        color = semantic.textMuted,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
                 if (txn.needsNote) {
                     Surface(
                         onClick = onQuickNoteClick,
@@ -360,7 +378,7 @@ fun TransactionDetailSheet(
         SideEffect {
             val window = (view.parent as? DialogWindowProvider)?.window
             if (window != null) {
-                val controller = WindowCompat.getInsetsController(window, view)
+                val controller = WindowCompat.getInsetsController(window, window.decorView)
                 controller.isAppearanceLightStatusBars = !isDark
                 controller.isAppearanceLightNavigationBars = !isDark
             }
@@ -382,14 +400,31 @@ fun TransactionDetailSheet(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(modifier = Modifier.weight(1f)) {
+                    val friendlyType = when (txn.type) {
+                        TransactionType.OUTFLOW.name -> "Outflow"
+                        TransactionType.INFLOW.name -> "Inflow"
+                        TransactionType.TRANSFER.name -> "Transfer"
+                        TransactionType.IOU_GIVEN.name -> "IOU · Lent"
+                        TransactionType.IOU_RECEIVED.name -> "IOU · Borrowed"
+                        TransactionType.IOU_SETTLEMENT.name -> if (txn.accountSignedDeltaPaisa >= 0L) "IOU Repayment" else "IOU Payment"
+                        else -> txn.entryKind.lowercase().replaceFirstChar { it.uppercase() }
+                    }
+                    val detailColor = when (txn.type) {
+                        TransactionType.INFLOW.name -> semantic.inflow
+                        TransactionType.OUTFLOW.name -> semantic.outflow
+                        TransactionType.TRANSFER.name -> semantic.transfer
+                        else -> MaterialTheme.colorScheme.onSurface
+                    }
                     Text(
-                        text = txn.type?.replace("_", " ") ?: txn.entryKind,
-                        style = MaterialTheme.typography.labelSmall,
+                        text = friendlyType,
+                        style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     NagareMoneyText(
-                        amountPaisa = txn.amountPaisa,
+                        amountPaisa = if (txn.type == TransactionType.OUTFLOW.name) -(txn.amountPaisa + txn.feePaisa) else txn.amountPaisa,
                         style = NagareThemeTokens.numeric.moneyCard,
+                        color = detailColor,
+                        showPlusForPositive = txn.type == TransactionType.INFLOW.name,
                         groupingStyle = groupingStyle,
                         privacyMasked = privacyMasked,
                     )
@@ -415,7 +450,10 @@ fun TransactionDetailSheet(
                 if (txn.counterAccountName != null) "${txn.accountName} → ${txn.counterAccountName}" else txn.accountName,
             )
             if (txn.feePaisa > 0L) {
-                DetailMetaRow("Fee", pk.nagare.core.model.MoneyFormatter.format(txn.feePaisa, groupingStyle = groupingStyle))
+                DetailMetaRow(
+                    "Fee",
+                    if (privacyMasked) "Rs.\u00A0•••••" else pk.nagare.core.model.MoneyFormatter.format(txn.feePaisa, groupingStyle = groupingStyle),
+                )
             }
             txn.merchant?.let { DetailMetaRow("Merchant / Counterparty", it) }
             txn.personName?.let { DetailMetaRow("Person", it) }
@@ -484,7 +522,8 @@ fun TransactionDetailSheet(
 private fun DetailMetaRow(label: String, value: String) {
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.Top,
     ) {
         Text(
             text = label,
@@ -493,8 +532,12 @@ private fun DetailMetaRow(label: String, value: String) {
         )
         Text(
             text = value,
+            modifier = Modifier.weight(1f),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurface,
+            textAlign = androidx.compose.ui.text.style.TextAlign.End,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }

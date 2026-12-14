@@ -3,6 +3,8 @@ package pk.nagare.app.feature.entry
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -18,7 +20,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -46,6 +47,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -55,6 +57,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
@@ -73,6 +78,7 @@ import pk.nagare.core.database.entity.CategoryEntity
 import pk.nagare.core.database.entity.PersonEntity
 import pk.nagare.core.database.repository.NagareLedgerRepository
 import pk.nagare.core.model.Money
+import pk.nagare.core.model.MoneyFormatter
 import pk.nagare.core.model.NumberGroupingStyle
 import pk.nagare.core.model.UlidGenerator
 
@@ -81,6 +87,13 @@ enum class QuickAddType(val label: String) {
     INFLOW("Inflow"),
     TRANSFER("Transfer"),
     IOU("IOU"),
+}
+
+private enum class ActiveTextField {
+    NONE,
+    NOTE,
+    FEE,
+    NEW_PERSON,
 }
 
 private val QuickAddTypes = QuickAddType.entries
@@ -100,7 +113,6 @@ fun QuickAddSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
-    val view = LocalView.current
     val keyboard = LocalSoftwareKeyboardController.current
     val semantic = NagareThemeTokens.semantic
     val isDark = NagareThemeTokens.isDark
@@ -108,136 +120,33 @@ fun QuickAddSheet(
     val commandId = rememberSaveable { UlidGenerator().nextId() }
     var selectedType by rememberSaveable(initialType) { mutableStateOf(initialType) }
     var expr by rememberSaveable { mutableStateOf("") }
-    var selectedAccountId by rememberSaveable(accounts.firstOrNull()?.id) {
-        mutableStateOf(accounts.firstOrNull()?.id.orEmpty())
-    }
-    var counterAccountId by rememberSaveable(accounts.getOrNull(1)?.id) {
+    var selectedAccountId by rememberSaveable { mutableStateOf(accounts.firstOrNull()?.id.orEmpty()) }
+    var counterAccountId by rememberSaveable {
         mutableStateOf(accounts.getOrNull(1)?.id ?: accounts.firstOrNull()?.id.orEmpty())
     }
     var selectedCategoryId by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedPersonId by rememberSaveable { mutableStateOf<String?>(null) }
     var newPersonName by rememberSaveable { mutableStateOf("") }
-    var showNewPersonField by rememberSaveable { mutableStateOf(false) }
     var theyOweMe by rememberSaveable { mutableStateOf(true) }
-    var showNoteField by rememberSaveable { mutableStateOf(false) }
     var noteText by rememberSaveable { mutableStateOf("") }
-    var showFeeField by rememberSaveable { mutableStateOf(false) }
     var feeText by rememberSaveable { mutableStateOf("") }
+    var activeField by rememberSaveable { mutableStateOf(ActiveTextField.NONE) }
     var errorMessage by rememberSaveable { mutableStateOf<String?>(null) }
     var isSaving by remember { mutableStateOf(false) }
+
+    LaunchedEffect(accounts) {
+        if (selectedAccountId.isEmpty() && accounts.isNotEmpty()) {
+            selectedAccountId = accounts.first().id
+        }
+        if ((counterAccountId.isEmpty() || counterAccountId == selectedAccountId) && accounts.size >= 2) {
+            counterAccountId = accounts.firstOrNull { it.id != selectedAccountId }?.id ?: accounts.first().id
+        }
+    }
 
     val evaluation = remember(expr) { KeypadMath.evaluate(expr) }
     val activeCategories = remember(categories, selectedType) {
         val kind = if (selectedType == QuickAddType.INFLOW) "INCOME" else "EXPENSE"
         categories.filter { it.kind == kind }
-    }
-
-    // Ensure valid account selection when accounts finish loading
-    if (selectedAccountId.isEmpty() && accounts.isNotEmpty()) {
-        selectedAccountId = accounts.first().id
-    }
-    if ((counterAccountId.isEmpty() || counterAccountId == selectedAccountId) && accounts.size >= 2) {
-        counterAccountId = accounts.firstOrNull { it.id != selectedAccountId }?.id ?: accounts.first().id
-    }
-
-    fun performSave() {
-        if (isSaving) return
-        val amountPaisa = evaluation.paisa
-        if (amountPaisa == null || amountPaisa <= 0L) {
-            errorMessage = "Enter a valid amount greater than Rs. 0"
-            view.performHapticFeedback(HapticFeedbackConstants.REJECT)
-            return
-        }
-        if (selectedAccountId.isEmpty()) {
-            errorMessage = "Create an account in Vault first"
-            view.performHapticFeedback(HapticFeedbackConstants.REJECT)
-            return
-        }
-        val parsedFeePaisa = if (showFeeField && feeText.isNotBlank()) {
-            runCatching { Money.parseDecimal(feeText.trim()).amountPaisa }.getOrElse {
-                errorMessage = "Invalid fee format (e.g., 23.44)"
-                view.performHapticFeedback(HapticFeedbackConstants.REJECT)
-                return
-            }
-        } else {
-            0L
-        }
-        if (selectedType == QuickAddType.TRANSFER && selectedAccountId == counterAccountId) {
-            errorMessage = "Select two different accounts for a transfer"
-            view.performHapticFeedback(HapticFeedbackConstants.REJECT)
-            return
-        }
-
-        isSaving = true
-        errorMessage = null
-        scope.launch {
-            try {
-                val resolvedPersonId = when {
-                    showNewPersonField && newPersonName.isNotBlank() ->
-                        ledgerRepo.getOrCreatePerson(newPersonName.trim())
-                    else -> selectedPersonId
-                }
-
-                when (selectedType) {
-                    QuickAddType.OUTFLOW -> {
-                        ledgerRepo.recordOutflow(
-                            accountId = selectedAccountId,
-                            amountPaisa = amountPaisa,
-                            feePaisa = parsedFeePaisa,
-                            categoryId = selectedCategoryId,
-                            personId = resolvedPersonId,
-                            note = noteText.trim().ifEmpty { null },
-                            commandId = commandId,
-                        )
-                    }
-                    QuickAddType.INFLOW -> {
-                        ledgerRepo.recordInflow(
-                            accountId = selectedAccountId,
-                            amountPaisa = amountPaisa,
-                            feePaisa = parsedFeePaisa,
-                            categoryId = selectedCategoryId,
-                            personId = resolvedPersonId,
-                            note = noteText.trim().ifEmpty { null },
-                            commandId = commandId,
-                        )
-                    }
-                    QuickAddType.TRANSFER -> {
-                        ledgerRepo.recordTransfer(
-                            fromAccountId = selectedAccountId,
-                            toAccountId = counterAccountId,
-                            amountPaisa = amountPaisa,
-                            feePaisa = parsedFeePaisa,
-                            note = noteText.trim().ifEmpty { null },
-                            commandId = commandId,
-                        )
-                    }
-                    QuickAddType.IOU -> {
-                        val pid = resolvedPersonId ?: run {
-                            errorMessage = "Select or add a person for this IOU"
-                            isSaving = false
-                            view.performHapticFeedback(HapticFeedbackConstants.REJECT)
-                            return@launch
-                        }
-                        ledgerRepo.recordIou(
-                            accountId = selectedAccountId,
-                            personId = pid,
-                            amountPaisa = amountPaisa,
-                            theyOweMe = theyOweMe,
-                            feePaisa = if (theyOweMe) parsedFeePaisa else 0L,
-                            note = noteText.trim().ifEmpty { null },
-                            commandId = commandId,
-                        )
-                    }
-                }
-                view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
-                val formatted = pk.nagare.core.model.MoneyFormatter.format(amountPaisa, groupingStyle = groupingStyle)
-                onSaved("Logged ${selectedType.label} · $formatted")
-            } catch (e: Exception) {
-                errorMessage = e.message ?: "Failed to save transaction"
-                isSaving = false
-                view.performHapticFeedback(HapticFeedbackConstants.REJECT)
-            }
-        }
     }
 
     ModalBottomSheet(
@@ -246,12 +155,120 @@ fun QuickAddSheet(
         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
         containerColor = MaterialTheme.colorScheme.surfaceContainer,
     ) {
+        // Read LocalView INSIDE ModalBottomSheet so DialogWindowProvider resolves to the sheet Dialog window!
+        val sheetView = LocalView.current
         SideEffect {
-            val window = (view.parent as? DialogWindowProvider)?.window
+            val window = (sheetView.parent as? DialogWindowProvider)?.window
             if (window != null) {
-                val controller = WindowCompat.getInsetsController(window, view)
+                val controller = WindowCompat.getInsetsController(window, window.decorView)
                 controller.isAppearanceLightStatusBars = !isDark
                 controller.isAppearanceLightNavigationBars = !isDark
+            }
+        }
+
+        val focusRequester = remember { FocusRequester() }
+        LaunchedEffect(activeField) {
+            if (activeField != ActiveTextField.NONE) {
+                runCatching { focusRequester.requestFocus() }
+            }
+        }
+
+        fun closeTextField() {
+            keyboard?.hide()
+            activeField = ActiveTextField.NONE
+        }
+
+        fun performSave() {
+            if (isSaving) return
+            val amountPaisa = evaluation.paisa
+            if (amountPaisa == null || amountPaisa <= 0L) {
+                errorMessage = "Enter a valid amount greater than Rs. 0"
+                sheetView.performHapticFeedback(HapticFeedbackConstants.REJECT)
+                return
+            }
+            if (selectedAccountId.isEmpty()) {
+                errorMessage = "Create an account in Vault first"
+                sheetView.performHapticFeedback(HapticFeedbackConstants.REJECT)
+                return
+            }
+            // Parse fee directly from feeText (decoupled from field visibility!)
+            val parsedFeePaisa = if (feeText.isNotBlank() && (selectedType != QuickAddType.IOU || theyOweMe)) {
+                runCatching { Money.parseDecimal(feeText.trim()).amountPaisa }.getOrElse {
+                    errorMessage = "Invalid fee format (e.g., 23.44)"
+                    sheetView.performHapticFeedback(HapticFeedbackConstants.REJECT)
+                    return
+                }
+            } else {
+                0L
+            }
+            if (selectedType == QuickAddType.TRANSFER && selectedAccountId == counterAccountId) {
+                errorMessage = "Select two different accounts for a transfer"
+                sheetView.performHapticFeedback(HapticFeedbackConstants.REJECT)
+                return
+            }
+
+            isSaving = true
+            errorMessage = null
+            scope.launch {
+                try {
+                    val resolvedPersonId = when {
+                        newPersonName.isNotBlank() -> ledgerRepo.getOrCreatePerson(newPersonName.trim())
+                        else -> selectedPersonId
+                    }
+
+                    when (selectedType) {
+                        QuickAddType.OUTFLOW -> ledgerRepo.recordOutflow(
+                            accountId = selectedAccountId,
+                            amountPaisa = amountPaisa,
+                            feePaisa = parsedFeePaisa,
+                            categoryId = selectedCategoryId,
+                            personId = resolvedPersonId,
+                            note = noteText.trim().ifEmpty { null },
+                            commandId = commandId,
+                        )
+                        QuickAddType.INFLOW -> ledgerRepo.recordInflow(
+                            accountId = selectedAccountId,
+                            amountPaisa = amountPaisa,
+                            feePaisa = parsedFeePaisa,
+                            categoryId = selectedCategoryId,
+                            personId = resolvedPersonId,
+                            note = noteText.trim().ifEmpty { null },
+                            commandId = commandId,
+                        )
+                        QuickAddType.TRANSFER -> ledgerRepo.recordTransfer(
+                            fromAccountId = selectedAccountId,
+                            toAccountId = counterAccountId,
+                            amountPaisa = amountPaisa,
+                            feePaisa = parsedFeePaisa,
+                            note = noteText.trim().ifEmpty { null },
+                            commandId = commandId,
+                        )
+                        QuickAddType.IOU -> {
+                            val pid = resolvedPersonId ?: run {
+                                errorMessage = "Select or add a person for this IOU"
+                                isSaving = false
+                                sheetView.performHapticFeedback(HapticFeedbackConstants.REJECT)
+                                return@launch
+                            }
+                            ledgerRepo.recordIou(
+                                accountId = selectedAccountId,
+                                personId = pid,
+                                amountPaisa = amountPaisa,
+                                theyOweMe = theyOweMe,
+                                feePaisa = if (theyOweMe) parsedFeePaisa else 0L,
+                                note = noteText.trim().ifEmpty { null },
+                                commandId = commandId,
+                            )
+                        }
+                    }
+                    sheetView.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+                    val formatted = MoneyFormatter.format(amountPaisa, groupingStyle = groupingStyle)
+                    onSaved("Logged ${selectedType.label} · $formatted")
+                } catch (e: Exception) {
+                    errorMessage = e.message ?: "Failed to save transaction"
+                    isSaving = false
+                    sheetView.performHapticFeedback(HapticFeedbackConstants.REJECT)
+                }
             }
         }
 
@@ -287,6 +304,9 @@ fun QuickAddSheet(
                             selectedType = type
                             selectedCategoryId = null
                             errorMessage = null
+                            if (type != QuickAddType.IOU && activeField == ActiveTextField.NEW_PERSON) {
+                                activeField = ActiveTextField.NONE
+                            }
                         },
                         shape = SegmentedButtonDefaults.itemShape(idx, QuickAddTypes.size),
                         colors = NagareThemeTokens.segmentedButtonColors(
@@ -304,7 +324,7 @@ fun QuickAddSheet(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(vertical = 4.dp),
+                    .padding(vertical = 2.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 NagareMoneyText(
@@ -391,7 +411,7 @@ fun QuickAddSheet(
                 }
             }
 
-            // 4. Mode-Specific Chips (Categories or IOU Direction + Person)
+            // 4. Mode-Specific Chips
             when (selectedType) {
                 QuickAddType.OUTFLOW, QuickAddType.INFLOW -> {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -416,7 +436,7 @@ fun QuickAddSheet(
                                 activeContentColor = semantic.iouReceivable,
                             ),
                             icon = {},
-                        ) { Text("They owe me (Lent)") }
+                        ) { Text("They owe me", maxLines = 1, overflow = TextOverflow.Ellipsis) }
                         SegmentedButton(
                             selected = !theyOweMe,
                             onClick = { theyOweMe = false },
@@ -426,15 +446,16 @@ fun QuickAddSheet(
                                 activeContentColor = semantic.iouPayable,
                             ),
                             icon = {},
-                        ) { Text("I owe them (Borrowed)") }
+                        ) { Text("I owe them", maxLines = 1, overflow = TextOverflow.Ellipsis) }
                     }
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         items(people, key = { it.id }) { person ->
                             FilterChip(
-                                selected = !showNewPersonField && selectedPersonId == person.id,
+                                selected = newPersonName.isBlank() && selectedPersonId == person.id,
                                 onClick = {
-                                    showNewPersonField = false
+                                    newPersonName = ""
                                     selectedPersonId = person.id
+                                    if (activeField == ActiveTextField.NEW_PERSON) closeTextField()
                                 },
                                 colors = NagareThemeTokens.filterChipColors(),
                                 label = { Text(person.displayName) },
@@ -442,11 +463,18 @@ fun QuickAddSheet(
                         }
                         item(key = "add_person") {
                             FilterChip(
-                                selected = showNewPersonField,
-                                onClick = { showNewPersonField = !showNewPersonField },
+                                selected = activeField == ActiveTextField.NEW_PERSON || newPersonName.isNotBlank(),
+                                onClick = {
+                                    activeField = if (activeField == ActiveTextField.NEW_PERSON) {
+                                        ActiveTextField.NONE
+                                    } else {
+                                        selectedPersonId = null
+                                        ActiveTextField.NEW_PERSON
+                                    }
+                                },
                                 colors = NagareThemeTokens.filterChipColors(),
                                 leadingIcon = { Icon(Icons.Outlined.PersonAddAlt, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                                label = { Text("New Person") },
+                                label = { Text(newPersonName.ifBlank { "New Person" }) },
                             )
                         }
                     }
@@ -454,88 +482,114 @@ fun QuickAddSheet(
                 QuickAddType.TRANSFER -> Unit
             }
 
-            // 5. Compact Metadata Triggers (Note / Fee / New Person)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Surface(
-                    onClick = { showNoteField = !showNoteField },
-                    modifier = Modifier.weight(1f).heightIn(min = 44.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                    border = BorderStroke(1.dp, semantic.hairlineBorder),
+            // 5. Compact Metadata Triggers (Hide fake Note bar while editing Note!)
+            if (activeField != ActiveTextField.NOTE) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    Surface(
+                        onClick = { activeField = ActiveTextField.NOTE },
+                        modifier = Modifier.weight(1f).heightIn(min = 44.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        border = BorderStroke(1.dp, semantic.hairlineBorder),
                     ) {
-                        Icon(
-                            imageVector = Icons.Outlined.EditNote,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Text(
-                            text = noteText.ifBlank { "Add note / reason..." },
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = if (noteText.isBlank()) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.EditNote,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = noteText.ifBlank { "Add note / reason..." },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (noteText.isBlank()) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    if (selectedType != QuickAddType.IOU || theyOweMe) {
+                        FilterChip(
+                            selected = activeField == ActiveTextField.FEE || feeText.isNotBlank(),
+                            onClick = {
+                                activeField = if (activeField == ActiveTextField.FEE) ActiveTextField.NONE else ActiveTextField.FEE
+                            },
+                            colors = NagareThemeTokens.filterChipColors(),
+                            label = { Text(if (feeText.isNotBlank()) "Fee Rs.$feeText" else "+ Fee") },
                         )
                     }
                 }
-                if (selectedType != QuickAddType.IOU || theyOweMe) {
-                    FilterChip(
-                        selected = showFeeField,
-                        onClick = { showFeeField = !showFeeField },
-                        colors = NagareThemeTokens.filterChipColors(),
-                        label = { Text(if (feeText.isNotBlank()) "Fee Rs.$feeText" else "+ Fee") },
-                    )
+            }
+
+            // 6. Active Single Text Field (Auto-Focused + Action Bar Directly Above Keyboard)
+            AnimatedVisibility(visible = activeField != ActiveTextField.NONE) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    when (activeField) {
+                        ActiveTextField.NEW_PERSON -> OutlinedTextField(
+                            value = newPersonName,
+                            onValueChange = {
+                                newPersonName = it
+                                if (it.isNotBlank()) selectedPersonId = null
+                            },
+                            modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
+                            label = { Text("Person Name (e.g., Ali, Usman)") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                            keyboardActions = KeyboardActions(onDone = { closeTextField() }),
+                        )
+                        ActiveTextField.NOTE -> OutlinedTextField(
+                            value = noteText,
+                            onValueChange = { noteText = it },
+                            modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
+                            label = { Text("Note / Reason") },
+                            placeholder = { Text("e.g., Dinner split, Petrol, Rent...") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                            keyboardActions = KeyboardActions(onDone = { closeTextField() }),
+                        )
+                        ActiveTextField.FEE -> OutlinedTextField(
+                            value = feeText,
+                            onValueChange = { feeText = it },
+                            modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
+                            label = { Text("Transfer / ATM / Bank Fee (PKR)") },
+                            placeholder = { Text("e.g., 23.44") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done),
+                            keyboardActions = KeyboardActions(onDone = { closeTextField() }),
+                        )
+                        ActiveTextField.NONE -> Unit
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        TextButton(
+                            onClick = { closeTextField() },
+                            modifier = Modifier.height(48.dp),
+                        ) {
+                            Text("Keypad")
+                        }
+                        Button(
+                            onClick = { performSave() },
+                            enabled = !isSaving,
+                            modifier = Modifier.weight(1f).height(48.dp),
+                            shape = RoundedCornerShape(12.dp),
+                        ) {
+                            Icon(Icons.Outlined.Check, contentDescription = null)
+                            Spacer(modifier = Modifier.size(6.dp))
+                            Text("Save ${selectedType.label}")
+                        }
+                    }
                 }
-            }
-
-            AnimatedVisibility(visible = showNewPersonField && selectedType == QuickAddType.IOU) {
-                OutlinedTextField(
-                    value = newPersonName,
-                    onValueChange = { newPersonName = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text("Person Name (e.g., Ali, Usman)") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                    keyboardActions = KeyboardActions(onDone = { keyboard?.hide() }),
-                )
-            }
-
-            AnimatedVisibility(visible = showNoteField) {
-                OutlinedTextField(
-                    value = noteText,
-                    onValueChange = { noteText = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text("Note / Reason") },
-                    placeholder = { Text("e.g., Dinner split, Petrol, Rent...") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                    keyboardActions = KeyboardActions(onDone = {
-                        keyboard?.hide()
-                        showNoteField = false
-                    }),
-                )
-            }
-
-            AnimatedVisibility(visible = showFeeField) {
-                OutlinedTextField(
-                    value = feeText,
-                    onValueChange = { feeText = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text("Transfer / ATM / Bank Fee (PKR)") },
-                    placeholder = { Text("e.g., 23.44") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done),
-                    keyboardActions = KeyboardActions(onDone = { keyboard?.hide() }),
-                )
             }
 
             errorMessage?.let { msg ->
@@ -546,49 +600,26 @@ fun QuickAddSheet(
                 )
             }
 
-            // 6. Custom Built-in Numeric Keypad (Hidden while editing text fields so IME never collides)
-            val editingText = showNoteField || showFeeField || (showNewPersonField && selectedType == QuickAddType.IOU)
-            if (editingText) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    TextButton(
-                        onClick = {
-                            keyboard?.hide()
-                            showNoteField = false
-                            showFeeField = false
-                            showNewPersonField = false
-                        },
-                        modifier = Modifier.height(48.dp),
-                    ) {
-                        Text("Back to Keypad")
-                    }
-                    Button(
-                        onClick = { performSave() },
-                        enabled = !isSaving,
-                        modifier = Modifier.weight(1f).height(48.dp),
-                        shape = RoundedCornerShape(12.dp),
-                    ) {
-                        Icon(Icons.Outlined.Check, contentDescription = null)
-                        Spacer(modifier = Modifier.size(6.dp))
-                        Text("Save ${selectedType.label}")
-                    }
-                }
-            } else {
+            // 7. Custom Built-in Numeric Keypad
+            if (activeField == ActiveTextField.NONE) {
                 CustomNumericKeypad(
                     accentContainerColor = MaterialTheme.colorScheme.primary,
                     accentContentColor = MaterialTheme.colorScheme.onPrimary,
                     saveEnabled = !isSaving,
                     onToken = { token ->
-                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                        sheetView.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                         errorMessage = null
                         expr = KeypadMath.appendToken(expr, token)
                     },
                     onBackspace = {
-                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                        sheetView.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                         errorMessage = null
                         expr = KeypadMath.backspace(expr)
+                    },
+                    onClear = {
+                        sheetView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                        errorMessage = null
+                        expr = ""
                     },
                     onSave = { performSave() },
                 )
@@ -597,6 +628,7 @@ fun QuickAddSheet(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun CustomNumericKeypad(
     accentContainerColor: Color,
@@ -604,6 +636,7 @@ private fun CustomNumericKeypad(
     saveEnabled: Boolean,
     onToken: (String) -> Unit,
     onBackspace: () -> Unit,
+    onClear: () -> Unit,
     onSave: () -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -611,12 +644,18 @@ private fun CustomNumericKeypad(
             KeyButton("7", Modifier.weight(1f)) { onToken("7") }
             KeyButton("8", Modifier.weight(1f)) { onToken("8") }
             KeyButton("9", Modifier.weight(1f)) { onToken("9") }
-            KeyIconButton(
-                onClick = onBackspace,
-                modifier = Modifier.weight(1f),
-                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            Surface(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(52.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .combinedClickable(onClick = onBackspace, onLongClick = onClear),
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
             ) {
-                Icon(Icons.AutoMirrored.Outlined.Backspace, contentDescription = "Backspace")
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
+                    Icon(Icons.AutoMirrored.Outlined.Backspace, contentDescription = "Backspace (long-press clear)")
+                }
             }
         }
         KeypadRow {
@@ -638,9 +677,7 @@ private fun CustomNumericKeypad(
             Button(
                 onClick = onSave,
                 enabled = saveEnabled,
-                modifier = Modifier
-                    .weight(1f)
-                    .height(52.dp),
+                modifier = Modifier.weight(1f).height(52.dp),
                 shape = RoundedCornerShape(12.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = accentContainerColor,
@@ -678,37 +715,12 @@ private fun KeyButton(
         shape = RoundedCornerShape(12.dp),
         color = if (isOperator) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center,
-        ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
             Text(
                 text = label,
                 style = NagareThemeTokens.numeric.moneyCard,
                 color = if (isOperator) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
             )
-        }
-    }
-}
-
-@Composable
-private fun KeyIconButton(
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    containerColor: Color,
-    content: @Composable () -> Unit,
-) {
-    Surface(
-        onClick = onClick,
-        modifier = modifier.height(52.dp),
-        shape = RoundedCornerShape(12.dp),
-        color = containerColor,
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center,
-        ) {
-            content()
         }
     }
 }

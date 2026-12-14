@@ -32,6 +32,7 @@ import androidx.compose.material.icons.outlined.Payments
 import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -80,10 +81,21 @@ import pk.nagare.core.model.AccountKind
 import pk.nagare.core.model.Money
 import pk.nagare.core.model.MoneyFormatter
 import pk.nagare.core.model.NumberGroupingStyle
+import pk.nagare.core.model.UlidGenerator
 import java.math.BigDecimal
 
 private val VaultSegments = listOf("Accounts", "People & IOUs")
 private val AccountKinds = AccountKind.entries
+
+private fun accountKindDisplayName(kind: String): String = when (kind) {
+    AccountKind.CASH.name -> "Cash"
+    AccountKind.JAZZCASH.name -> "JazzCash"
+    AccountKind.EASYPAISA.name -> "Easypaisa"
+    AccountKind.BANK.name -> "Bank"
+    AccountKind.CARD.name -> "Card"
+    AccountKind.SAVINGS.name -> "Savings"
+    else -> kind.lowercase().replaceFirstChar { it.uppercase() }
+}
 
 @Composable
 fun VaultScreen(
@@ -219,7 +231,7 @@ fun VaultScreen(
                             )
                             Text(
                                 text = buildString {
-                                    append(acct.kind.lowercase().replaceFirstChar { it.uppercase() })
+                                    append(accountKindDisplayName(acct.kind))
                                     acct.maskedIdentifier?.let { append(" · ••$it") }
                                 },
                                 style = MaterialTheme.typography.bodySmall,
@@ -234,9 +246,11 @@ fun VaultScreen(
                         )
                     }
 
-                    Spacer(modifier = Modifier.height(10.dp))
-                    HorizontalDivider(color = semantic.hairlineBorder)
-                    Spacer(modifier = Modifier.height(8.dp))
+                    if (drift != null) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        HorizontalDivider(color = semantic.hairlineBorder)
+                        Spacer(modifier = Modifier.height(8.dp))
+                    }
 
                     when {
                         drift != null && drift != 0L -> {
@@ -256,8 +270,13 @@ fun VaultScreen(
                                         tint = semantic.attention,
                                         modifier = Modifier.size(16.dp),
                                     )
+                                    val driftStr = if (privacyMasked) {
+                                        "Rs.\u00A0•••••"
+                                    } else {
+                                        MoneyFormatter.format(drift, showPlusForPositive = true, groupingStyle = prefs.groupingStyle)
+                                    }
                                     Text(
-                                        text = "SMS Δ ${MoneyFormatter.format(drift, showPlusForPositive = true, groupingStyle = prefs.groupingStyle)}",
+                                        text = "SMS Δ $driftStr",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = semantic.attention,
                                     )
@@ -266,8 +285,9 @@ fun VaultScreen(
                                     onClick = {
                                         val target = acct.lastBankReportedBalancePaisa ?: return@TextButton
                                         scope.launch {
-                                            ledgerRepo.reconcileAccountBalance(acct.id, target)
-                                            onShowMessage("Reconciled ${acct.name} to bank SMS balance")
+                                            runCatching { ledgerRepo.reconcileAccountBalance(acct.id, target) }
+                                                .onSuccess { onShowMessage("Reconciled ${acct.name} to bank SMS balance") }
+                                                .onFailure { err -> onShowMessage(err.message ?: "Reconcile failed") }
                                         }
                                     },
                                 ) {
@@ -293,13 +313,7 @@ fun VaultScreen(
                                 )
                             }
                         }
-                        else -> {
-                            Text(
-                                text = "Tap to edit details or adjust balance",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
+                        else -> Unit
                     }
                 }
             }
@@ -410,7 +424,7 @@ fun VaultScreen(
                                     groupingStyle = prefs.groupingStyle,
                                     privacyMasked = privacyMasked,
                                 )
-                                if (net != 0L) {
+                                if (person.receivablePaisa > 0L || person.payablePaisa > 0L) {
                                     TextButton(
                                         onClick = { settlingPerson = person },
                                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
@@ -447,27 +461,36 @@ fun VaultScreen(
     editingAccount?.let { acct ->
         EditAccountSheet(
             account = acct,
+            canArchive = accounts.size > 1,
             groupingStyle = prefs.groupingStyle,
             onDismiss = { editingAccount = null },
             onSave = { newName, maskedId, adjustedBalancePaisa ->
                 scope.launch {
-                    ledgerRepo.updateAccount(acct.id, newName, acct.institutionCode, maskedId)
-                    if (adjustedBalancePaisa != null && adjustedBalancePaisa != acct.balancePaisa) {
-                        ledgerRepo.reconcileAccountBalance(
-                            accountId = acct.id,
-                            targetBalancePaisa = adjustedBalancePaisa,
-                            note = "Manual balance adjustment for $newName",
-                        )
+                    runCatching {
+                        ledgerRepo.updateAccount(acct.id, newName, acct.institutionCode, maskedId)
+                        if (adjustedBalancePaisa != null && adjustedBalancePaisa != acct.balancePaisa) {
+                            ledgerRepo.reconcileAccountBalance(
+                                accountId = acct.id,
+                                targetBalancePaisa = adjustedBalancePaisa,
+                                note = "Manual balance adjustment for $newName",
+                            )
+                        }
+                    }.onSuccess {
+                        editingAccount = null
+                        onShowMessage("Updated $newName")
+                    }.onFailure { err ->
+                        onShowMessage(err.message ?: "Failed to update account")
                     }
-                    editingAccount = null
-                    onShowMessage("Updated $newName")
                 }
             },
             onArchive = {
                 scope.launch {
-                    ledgerRepo.setAccountArchived(acct.id, archived = true)
-                    editingAccount = null
-                    onShowMessage("Archived ${acct.name}")
+                    runCatching { ledgerRepo.setAccountArchived(acct.id, archived = true) }
+                        .onSuccess {
+                            editingAccount = null
+                            onShowMessage("Archived ${acct.name}")
+                        }
+                        .onFailure { err -> onShowMessage(err.message ?: "Archive failed") }
                 }
             },
         )
@@ -479,7 +502,7 @@ fun VaultScreen(
             accounts = accounts,
             groupingStyle = prefs.groupingStyle,
             onDismiss = { settlingPerson = null },
-            onConfirmSettle = { accountId, amountPaisa, receiving ->
+            onConfirmSettle = { accountId, amountPaisa, receiving, commandId ->
                 scope.launch {
                     runCatching {
                         ledgerRepo.recordIouSettlement(
@@ -487,6 +510,7 @@ fun VaultScreen(
                             personId = person.id,
                             amountPaisa = amountPaisa,
                             receivingRepayment = receiving,
+                            commandId = commandId,
                         )
                     }.onSuccess {
                         settlingPerson = null
@@ -563,7 +587,7 @@ private fun AddAccountSheet(
                         selected = kind == k,
                         onClick = { kind = k },
                         colors = NagareThemeTokens.filterChipColors(),
-                        label = { Text(k.name.lowercase().replaceFirstChar { it.uppercase() }) },
+                        label = { Text(accountKindDisplayName(k.name)) },
                     )
                 }
             }
@@ -614,6 +638,7 @@ private fun AddAccountSheet(
 @Composable
 private fun EditAccountSheet(
     account: AccountWithBalanceRow,
+    canArchive: Boolean,
     groupingStyle: NumberGroupingStyle,
     onDismiss: () -> Unit,
     onSave: (name: String, maskedId: String?, adjustedBalancePaisa: Long?) -> Unit,
@@ -627,6 +652,7 @@ private fun EditAccountSheet(
         mutableStateOf(BigDecimal.valueOf(account.balancePaisa, 2).toPlainString())
     }
     var error by rememberSaveable { mutableStateOf<String?>(null) }
+    var confirmArchive by rememberSaveable { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -637,7 +663,7 @@ private fun EditAccountSheet(
         val view = LocalView.current
         SideEffect {
             (view.parent as? DialogWindowProvider)?.window?.let { window ->
-                val c = WindowCompat.getInsetsController(window, view)
+                val c = WindowCompat.getInsetsController(window, window.decorView)
                 c.isAppearanceLightStatusBars = !isDark
                 c.isAppearanceLightNavigationBars = !isDark
             }
@@ -658,8 +684,10 @@ private fun EditAccountSheet(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text("Edit ${account.name}", style = MaterialTheme.typography.titleMedium)
-                TextButton(onClick = onArchive) {
-                    Text("Archive", color = NagareThemeTokens.semantic.outflow)
+                if (canArchive) {
+                    TextButton(onClick = { confirmArchive = true }) {
+                        Text("Archive", color = NagareThemeTokens.semantic.outflow)
+                    }
                 }
             }
             OutlinedTextField(
@@ -708,6 +736,30 @@ private fun EditAccountSheet(
             }
         }
     }
+
+    if (confirmArchive) {
+        AlertDialog(
+            onDismissRequest = { confirmArchive = false },
+            title = { Text("Archive ${account.name}?") },
+            text = {
+                Text(
+                    "History stays intact, but ${account.name} will be hidden from Quick-Add pickers." +
+                        if (account.balancePaisa != 0L) " Current balance is ${MoneyFormatter.format(account.balancePaisa, groupingStyle = groupingStyle)}." else "",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmArchive = false
+                    onArchive()
+                }) {
+                    Text("Archive", color = NagareThemeTokens.semantic.outflow)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmArchive = false }) { Text("Cancel") }
+            },
+        )
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -717,19 +769,22 @@ private fun SettleIouSheet(
     accounts: List<AccountWithBalanceRow>,
     groupingStyle: NumberGroupingStyle,
     onDismiss: () -> Unit,
-    onConfirmSettle: (accountId: String, amountPaisa: Long, receivingRepayment: Boolean) -> Unit,
+    onConfirmSettle: (accountId: String, amountPaisa: Long, receivingRepayment: Boolean, commandId: String) -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val isDark = NagareThemeTokens.isDark
-    val receiving = person.netPaisa > 0L
-    val openPaisa = kotlin.math.abs(person.netPaisa)
+    val hasBothDirections = person.receivablePaisa > 0L && person.payablePaisa > 0L
+    var receiving by rememberSaveable(person.id) { mutableStateOf(person.receivablePaisa >= person.payablePaisa) }
+    val openPaisa = if (receiving) person.receivablePaisa else person.payablePaisa
 
-    var amountText by rememberSaveable(person.id) {
+    val commandId = rememberSaveable(person.id, receiving) { UlidGenerator().nextId() }
+    var amountText by rememberSaveable(person.id, receiving) {
         mutableStateOf(BigDecimal.valueOf(openPaisa, 2).toPlainString())
     }
     var selectedAccountId by rememberSaveable(person.id) {
         mutableStateOf(accounts.firstOrNull()?.id.orEmpty())
     }
+    var isSaving by remember { mutableStateOf(false) }
     var error by rememberSaveable { mutableStateOf<String?>(null) }
 
     ModalBottomSheet(
@@ -741,7 +796,7 @@ private fun SettleIouSheet(
         val view = LocalView.current
         SideEffect {
             (view.parent as? DialogWindowProvider)?.window?.let { window ->
-                val c = WindowCompat.getInsetsController(window, view)
+                val c = WindowCompat.getInsetsController(window, window.decorView)
                 c.isAppearanceLightStatusBars = !isDark
                 c.isAppearanceLightNavigationBars = !isDark
             }
@@ -760,13 +815,31 @@ private fun SettleIouSheet(
                 text = if (receiving) "${person.displayName} is paying you" else "You are paying ${person.displayName}",
                 style = MaterialTheme.typography.titleMedium,
             )
+            if (hasBothDirections) {
+                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                    SegmentedButton(
+                        selected = receiving,
+                        onClick = { receiving = true },
+                        shape = SegmentedButtonDefaults.itemShape(0, 2),
+                        colors = NagareThemeTokens.segmentedButtonColors(),
+                        icon = {},
+                    ) { Text("They pay you") }
+                    SegmentedButton(
+                        selected = !receiving,
+                        onClick = { receiving = false },
+                        shape = SegmentedButtonDefaults.itemShape(1, 2),
+                        colors = NagareThemeTokens.segmentedButtonColors(),
+                        icon = {},
+                    ) { Text("You pay them") }
+                }
+            }
             OutlinedTextField(
                 value = amountText,
                 onValueChange = { amountText = it; error = null },
                 modifier = Modifier.fillMaxWidth(),
                 label = { Text("Settlement Amount (PKR)") },
                 supportingText = {
-                    Text("Open balance: ${MoneyFormatter.format(openPaisa, groupingStyle = groupingStyle)} (editable for partial settlement)")
+                    Text("Open principal: ${MoneyFormatter.format(openPaisa, groupingStyle = groupingStyle)} (editable for partial settlement)")
                 },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
@@ -788,7 +861,9 @@ private fun SettleIouSheet(
             }
             error?.let { Text(it, color = NagareThemeTokens.semantic.outflow, style = MaterialTheme.typography.bodySmall) }
             Button(
+                enabled = !isSaving,
                 onClick = {
+                    if (isSaving) return@Button
                     val paisa = runCatching { Money.parseDecimal(amountText.trim()).amountPaisa }.getOrElse {
                         error = "Invalid amount"
                         return@Button
@@ -801,7 +876,8 @@ private fun SettleIouSheet(
                         error = "Select an account"
                         return@Button
                     }
-                    onConfirmSettle(selectedAccountId, paisa, receiving)
+                    isSaving = true
+                    onConfirmSettle(selectedAccountId, paisa, receiving, commandId)
                 },
                 modifier = Modifier.fillMaxWidth().height(48.dp),
                 shape = RoundedCornerShape(12.dp),

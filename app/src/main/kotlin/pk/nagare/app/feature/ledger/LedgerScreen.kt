@@ -18,9 +18,11 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
+import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.EditNote
@@ -42,17 +44,20 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.launch
 import pk.nagare.app.data.UserPreferences
 import pk.nagare.app.feature.entry.QuickAddType
 import pk.nagare.app.ui.components.NagareEmptyState
@@ -93,6 +98,8 @@ fun LedgerScreen(
 ) {
     val context = LocalContext.current
     val view = LocalView.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    val scope = rememberCoroutineScope()
     val semantic = NagareThemeTokens.semantic
 
     var query by rememberSaveable { mutableStateOf("") }
@@ -197,7 +204,12 @@ fun LedgerScreen(
             .map { (date, dayList) ->
                 val dayModels = dayList.map { it.toRowModel(runningBalancePaisa = runningBalances[it.id]) }
                 val dayIn = dayList.filter { it.type == TransactionType.INFLOW.name }.sumOf { it.amountPaisa }
-                val dayOut = dayList.filter { it.type == TransactionType.OUTFLOW.name }.sumOf { it.amountPaisa + it.feePaisa }
+                val dayOut = dayList.sumOf { row ->
+                    when (row.type) {
+                        TransactionType.OUTFLOW.name -> row.amountPaisa + row.feePaisa
+                        else -> row.feePaisa
+                    }
+                }
                 DayGroup(
                     date = date,
                     label = when (date) {
@@ -215,7 +227,12 @@ fun LedgerScreen(
         txns.filter { it.type == TransactionType.INFLOW.name }.sumOf { it.amountPaisa }
     }
     val filteredOutflow = remember(txns) {
-        txns.filter { it.type == TransactionType.OUTFLOW.name }.sumOf { it.amountPaisa + it.feePaisa }
+        txns.sumOf { row ->
+            when (row.type) {
+                TransactionType.OUTFLOW.name -> row.amountPaisa + row.feePaisa
+                else -> row.feePaisa
+            }
+        }
     }
 
     val hasActiveFilter = query.isNotBlank() || selectedTypeFilter != "All" || selectedAccountId != null || selectedDateFilter != "This Month"
@@ -247,7 +264,7 @@ fun LedgerScreen(
                     modifier = Modifier.weight(1f),
                     placeholder = {
                         Text(
-                            text = "Search notes, merchants, amounts...",
+                            text = "Search notes, merchants...",
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -264,6 +281,7 @@ fun LedgerScreen(
                     },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { keyboard?.hide() }),
                     shape = MaterialTheme.shapes.medium,
                 )
                 IconButton(
@@ -271,9 +289,11 @@ fun LedgerScreen(
                         if (txns.isEmpty()) {
                             onShowMessage("No entries to export in current filter")
                         } else {
-                            CsvExporter.exportAndShare(context, txns, runningBalances)
-                                .onSuccess { count -> onShowMessage("Prepared CSV with $count entries") }
-                                .onFailure { err -> onShowMessage("Export failed: ${err.message}") }
+                            scope.launch {
+                                CsvExporter.exportAndShare(context, txns, runningBalances)
+                                    .onSuccess { count -> onShowMessage("Prepared CSV with $count entries") }
+                                    .onFailure { err -> onShowMessage("Export failed: ${err.message}") }
+                            }
                         }
                     },
                 ) {
@@ -300,6 +320,13 @@ fun LedgerScreen(
                             selectedDateFilter = LedgerDateFilters[nextIdx]
                         },
                         colors = NagareThemeTokens.filterChipColors(),
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Outlined.CalendarMonth,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        },
                         label = { Text(selectedDateFilter) },
                     )
                 }
@@ -398,7 +425,7 @@ fun LedgerScreen(
                                 query = ""
                                 selectedTypeFilter = "All"
                                 selectedAccountId = null
-                                selectedDateFilter = "All Time"
+                                selectedDateFilter = "This Month"
                             } else {
                                 onOpenQuickAdd(QuickAddType.OUTFLOW)
                             }
@@ -436,20 +463,22 @@ fun LedgerScreen(
                     }
                 }
                 items(group.items, key = { it.raw.id }, contentType = { "txn_row" }) { model ->
+                    @Suppress("DEPRECATION")
                     val dismissState = rememberSwipeToDismissBoxState(
                         confirmValueChange = { value ->
                             when (value) {
                                 SwipeToDismissBoxValue.StartToEnd -> {
                                     view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                                     onSelectTransaction(model.raw)
-                                    false // Snap back cleanly after opening note/detail sheet
+                                    false
                                 }
                                 SwipeToDismissBoxValue.EndToStart -> {
                                     view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
                                     onDeleteWithUndo(model.raw)
-                                    true
+                                    // Return false so failed deletes snap back cleanly; successful deletes remove via Room Flow.
+                                    false
                                 }
-                                SwipeToDismissBoxValue.Settled -> false
+                                SwipeToDismissBoxValue.Settled -> true
                             }
                         },
                     )

@@ -77,6 +77,9 @@ private val DarkColorScheme = darkColorScheme(
     onError = Color(0xFF310A12),
     errorContainer = Color(0xFF31141C),
     onErrorContainer = Color(0xFFFECDD3),
+    inverseSurface = Color(0xFF1E293B),
+    inverseOnSurface = Color(0xFFF1F5F9),
+    inversePrimary = Color(0xFF38BDF8),
 )
 
 private val LightColorScheme = lightColorScheme(
@@ -109,6 +112,9 @@ private val LightColorScheme = lightColorScheme(
     onError = Color(0xFFFFFFFF),
     errorContainer = Color(0xFFFFF1F2),
     onErrorContainer = Color(0xFF9F1239),
+    inverseSurface = Color(0xFF0F172A),
+    inverseOnSurface = Color(0xFFF8FAFC),
+    inversePrimary = Color(0xFF38BDF8),
 )
 
 private val DarkSemanticColors = NagareSemanticColors(
