@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import pk.nagare.app.data.UserPreferencesRepository
+import pk.nagare.app.platform.capture.CaptureIngestionService
 import pk.nagare.core.database.NagareDatabase
 import pk.nagare.core.database.repository.NagareLedgerRepository
 import pk.nagare.core.sync.LocalOnlySyncGateway
@@ -29,6 +30,8 @@ class AppContainer(context: Context) {
         UserPreferencesRepository(appContext)
     val database: NagareDatabase = NagareDatabase.create(appContext)
     val ledgerRepository: NagareLedgerRepository = NagareLedgerRepository(database)
+    val captureIngestionService: CaptureIngestionService =
+        CaptureIngestionService(database, ledgerRepository)
     val syncGateway: SyncGateway = LocalOnlySyncGateway
     val voiceCapturePort: VoiceCapturePort = DisabledVoiceCapturePort
 
@@ -39,6 +42,8 @@ class AppContainer(context: Context) {
         appScope.launch(Dispatchers.IO) {
             ledgerRepository.ensureSeeded()
             _isSeeded.value = true
+            // Sweep any raw SMS/notification events that arrived before process death
+            runCatching { captureIngestionService.processPendingQueue() }
         }
     }
 }

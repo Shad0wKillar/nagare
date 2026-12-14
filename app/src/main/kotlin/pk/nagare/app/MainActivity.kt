@@ -452,7 +452,13 @@ fun NagareAppShell(
             enter = slideInHorizontally(tween(180)) { it / 4 } + fadeIn(tween(150)),
             exit = slideOutHorizontally(tween(160)) { it / 4 } + fadeOut(tween(120)),
         ) {
-            CaptureHubScreen(onBack = { overlayRoute = OverlayRoute.NONE })
+            CaptureHubScreen(
+                container = container,
+                categories = categories,
+                groupingStyle = prefs.groupingStyle,
+                onShowMessage = ::showToast,
+                onBack = { overlayRoute = OverlayRoute.NONE },
+            )
         }
 
         AnimatedVisibility(

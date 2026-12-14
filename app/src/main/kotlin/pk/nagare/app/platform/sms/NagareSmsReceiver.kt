@@ -1,0 +1,97 @@
+package pk.nagare.app.platform.sms
+
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.provider.Telephony
+import androidx.work.CoroutineWorker
+import androidx.work.ExistingWorkPolicy
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.OutOfQuotaPolicy
+import androidx.work.WorkManager
+import androidx.work.WorkerParameters
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import pk.nagare.app.app.NagareApplication
+import pk.nagare.core.model.CaptureSource
+import pk.nagare.core.sms.RawSmsInput
+
+/**
+ * Manifest-registered SMS receiver. Reassembles multipart PDUs, persists raw event
+ * quickly via goAsync(), and delegates full parsing/ledger posting to WorkManager.
+ */
+class NagareSmsReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action != Telephony.Sms.Intents.SMS_RECEIVED_ACTION) return
+        val messages = Telephony.Sms.Intents.getMessagesFromIntent(intent)
+        if (messages.isNullOrEmpty()) return
+
+        // Reassemble multipart SMS by sender
+        val grouped = messages.groupBy { it.displayOriginatingAddress ?: "UNKNOWN" }
+        val pendingResult = goAsync()
+        val app = context.applicationContext as? NagareApplication
+        if (app == null) {
+            pendingResult.finish()
+            return
+        }
+
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                val ingestion = app.appContainer.captureIngestionService
+                var enqueuedAny = false
+                for ((sender, parts) in grouped) {
+                    val fullBody = parts.joinToString(separator = "") { it.displayMessageBody.orEmpty() }
+                    val timestamp = parts.firstOrNull()?.timestampMillis ?: System.currentTimeMillis()
+                    if (fullBody.isNotBlank()) {
+                        val rawId = ingestion.enqueueRawEvent(
+                            RawSmsInput(
+                                sender = sender,
+                                body = fullBody,
+                                receivedAtEpochMs = timestamp,
+                                source = CaptureSource.SMS,
+                            ),
+                        )
+                        if (rawId != null) enqueuedAny = true
+                    }
+                }
+                if (enqueuedAny) {
+                    CaptureProcessingWorker.enqueue(context.applicationContext)
+                }
+            } finally {
+                pendingResult.finish()
+            }
+        }
+    }
+}
+
+class CaptureProcessingWorker(
+    appContext: Context,
+    params: WorkerParameters,
+) : CoroutineWorker(appContext, params) {
+
+    override suspend fun doWork(): Result {
+        val app = applicationContext as? NagareApplication ?: return Result.failure()
+        return runCatching {
+            app.appContainer.captureIngestionService.processPendingQueue()
+            Result.success()
+        }.getOrElse {
+            if (runAttemptCount < 3) Result.retry() else Result.failure()
+        }
+    }
+
+    companion object {
+        private const val UNIQUE_WORK_NAME = "nagare_capture_process"
+
+        fun enqueue(context: Context) {
+            val request = OneTimeWorkRequestBuilder<CaptureProcessingWorker>()
+                .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+                .build()
+            WorkManager.getInstance(context).enqueueUniqueWork(
+                UNIQUE_WORK_NAME,
+                ExistingWorkPolicy.APPEND_OR_REPLACE,
+                request,
+            )
+        }
+    }
+}
