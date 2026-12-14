@@ -104,7 +104,9 @@ class NagareApplication : Application() {
                 ThemeMode.LIGHT -> AppCompatDelegate.MODE_NIGHT_NO
                 ThemeMode.SYSTEM -> AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM
             }
-            AppCompatDelegate.setDefaultNightMode(nightMode)
+            if (AppCompatDelegate.getDefaultNightMode() != nightMode) {
+                AppCompatDelegate.setDefaultNightMode(nightMode)
+            }
         }
     }
 }

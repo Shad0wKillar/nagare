@@ -261,8 +261,7 @@ public final class VaultFragment extends Fragment {
                 .setNegativeButton("Cancel", null)
                 .setPositiveButton("Archive", (d, w) -> host.getBridge().setAccountArchived(
                         acct.getId(), true,
-                        u -> NagareUiUtils.showUndoSnackbar(
-                                requireView(),
+                        u -> host.showUndoMessage(
                                 "Archived " + acct.getName(),
                                 () -> host.getBridge().setAccountArchived(acct.getId(), false, r -> {}, host::showMessage)
                         ),

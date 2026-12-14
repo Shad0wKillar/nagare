@@ -7,9 +7,11 @@ import android.graphics.RectF;
 import android.text.TextPaint;
 import android.text.TextUtils;
 import android.util.AttributeSet;
+import android.util.TypedValue;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 
 import androidx.annotation.ColorInt;
 import androidx.annotation.NonNull;
@@ -24,7 +26,7 @@ import pk.nagare.app.ui.NagareUiUtils;
 
 /**
  * Hardware-accelerated native Android Canvas Donut chart with angle hit-testing,
- * inner-hole tap-to-reset, and strictly bounded center readout.
+ * inner-hole tap-to-reset, FontMetrics vertical centering, and strictly bounded readout.
  */
 public final class CategoryDonutView extends View {
 
@@ -66,11 +68,14 @@ public final class CategoryDonutView extends View {
     private final TextPaint subPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
     private final RectF arcRect = new RectF();
     private final float density;
+    private final int touchSlop;
 
     private List<Slice> slices = Collections.emptyList();
     @Nullable private String selectedKey = null;
     private String defaultCenterTitle = "Total Outflow";
     private String defaultCenterAmount = "Rs. 0";
+    private float downX = 0f;
+    private float downY = 0f;
     @Nullable private OnSliceSelectedListener listener;
 
     public CategoryDonutView(Context context) {
@@ -80,22 +85,26 @@ public final class CategoryDonutView extends View {
     public CategoryDonutView(Context context, @Nullable AttributeSet attrs) {
         super(context, attrs);
         density = context.getResources().getDisplayMetrics().density;
+        touchSlop = ViewConfiguration.get(context).getScaledTouchSlop();
 
         arcPaint.setStyle(Paint.Style.STROKE);
         arcPaint.setStrokeCap(Paint.Cap.BUTT);
 
+        float sp11 = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 11f, context.getResources().getDisplayMetrics());
+        float sp15 = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 15f, context.getResources().getDisplayMetrics());
+
         titlePaint.setColor(ContextCompat.getColor(context, R.color.nagare_text_secondary));
-        titlePaint.setTextSize(11f * density);
+        titlePaint.setTextSize(sp11);
         titlePaint.setTextAlign(Paint.Align.CENTER);
 
         amountPaint.setColor(ContextCompat.getColor(context, R.color.nagare_text_primary));
-        amountPaint.setTextSize(15f * density);
+        amountPaint.setTextSize(sp15);
         amountPaint.setFakeBoldText(true);
         amountPaint.setFontFeatureSettings("tnum");
         amountPaint.setTextAlign(Paint.Align.CENTER);
 
         subPaint.setColor(ContextCompat.getColor(context, R.color.nagare_primary));
-        subPaint.setTextSize(11f * density);
+        subPaint.setTextSize(sp11);
         subPaint.setTextAlign(Paint.Align.CENTER);
     }
 
@@ -117,10 +126,22 @@ public final class CategoryDonutView extends View {
     }
 
     @Override
+    public boolean performClick() {
+        return super.performClick();
+    }
+
+    @Override
     public boolean onTouchEvent(MotionEvent event) {
         if (slices.isEmpty()) return false;
-        if (event.getActionMasked() == MotionEvent.ACTION_DOWN) return true;
+        if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+            downX = event.getX();
+            downY = event.getY();
+            return true;
+        }
         if (event.getActionMasked() == MotionEvent.ACTION_UP) {
+            if (Math.hypot(event.getX() - downX, event.getY() - downY) > touchSlop) {
+                return false;
+            }
             float cx = getWidth() * 0.5f;
             float cy = getHeight() * 0.5f;
             float dx = event.getX() - cx;
@@ -131,6 +152,7 @@ public final class CategoryDonutView extends View {
             if (dist < innerR) {
                 if (selectedKey != null) {
                     performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                    performClick();
                     if (listener != null) listener.onSliceSelected(null);
                 }
             } else if (dist <= outerR) {
@@ -145,6 +167,7 @@ public final class CategoryDonutView extends View {
                 }
                 if (hit == null) hit = slices.get(slices.size() - 1);
                 performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                performClick();
                 String next = hit.bucketKey.equals(selectedKey) ? null : hit.bucketKey;
                 if (listener != null) listener.onSliceSelected(next);
             }
@@ -160,9 +183,15 @@ public final class CategoryDonutView extends View {
 
         float baseStroke = 24f * density;
         float selStroke = 30f * density;
-        float gapDeg = slices.size() > 1 ? 2.5f : 0f;
-        float inset = selStroke * 0.5f + 2f * density;
-        arcRect.set(inset, inset, getWidth() - inset, getHeight() - inset);
+        float side = Math.min(getWidth(), getHeight());
+        float cx = getWidth() * 0.5f;
+        float cy = getHeight() * 0.5f;
+        float halfSquare = side * 0.5f - (selStroke * 0.5f + 2f * density);
+        arcRect.set(cx - halfSquare, cy - halfSquare, cx + halfSquare, cy + halfSquare);
+
+        float minSweep = 360f;
+        for (Slice s : slices) minSweep = Math.min(minSweep, s.sweepDeg);
+        float gapDeg = slices.size() > 1 ? Math.min(2.5f, minSweep * 0.35f) : 0f;
 
         Slice selectedSlice = null;
         for (Slice s : slices) {
@@ -171,25 +200,36 @@ public final class CategoryDonutView extends View {
             float alpha = (selectedKey != null && !isSel) ? 0.30f : 1f;
             arcPaint.setStrokeWidth(isSel ? selStroke : baseStroke);
             arcPaint.setColor(NagareUiUtils.withAlpha(s.color, alpha));
-            float sweep = Math.max(1.5f, s.sweepDeg - gapDeg);
+            float sweep = Math.max(1f, s.sweepDeg - gapDeg);
             canvas.drawArc(arcRect, s.startDeg - 90f + gapDeg * 0.5f, sweep, false, arcPaint);
         }
 
-        // Bounded center readout strictly inside inner hole
-        float cx = getWidth() * 0.5f;
-        float cy = getHeight() * 0.5f;
-        float maxTextW = Math.max(40f * density, getWidth() - selStroke * 2f - 28f * density);
-
+        // Vertically centered bounded readout via FontMetrics
+        float maxTextW = Math.max(40f * density, side - selStroke * 2f - 28f * density);
         String centerTitle = selectedSlice != null ? selectedSlice.label : defaultCenterTitle;
         String centerAmt = selectedSlice != null ? selectedSlice.amountLabel : defaultCenterAmount;
         CharSequence ellipTitle = TextUtils.ellipsize(centerTitle, titlePaint, maxTextW, TextUtils.TruncateAt.END);
         CharSequence ellipAmt = TextUtils.ellipsize(centerAmt, amountPaint, maxTextW, TextUtils.TruncateAt.END);
 
-        canvas.drawText(ellipTitle, 0, ellipTitle.length(), cx, cy - 12f * density, titlePaint);
-        canvas.drawText(ellipAmt, 0, ellipAmt.length(), cx, cy + 8f * density, amountPaint);
+        Paint.FontMetrics tm = titlePaint.getFontMetrics();
+        Paint.FontMetrics am = amountPaint.getFontMetrics();
+        Paint.FontMetrics sm = subPaint.getFontMetrics();
+        float titleH = tm.descent - tm.ascent;
+        float amtH = am.descent - am.ascent;
+        float subH = sm.descent - sm.ascent;
+        float gap = 3f * density;
+
+        float totalH = selectedSlice != null ? (titleH + gap + amtH + gap + subH) : (titleH + gap + amtH);
+        float topY = cy - totalH * 0.5f;
+
+        float titleBase = topY - tm.ascent;
+        float amtBase = topY + titleH + gap - am.ascent;
+        canvas.drawText(ellipTitle, 0, ellipTitle.length(), cx, titleBase, titlePaint);
+        canvas.drawText(ellipAmt, 0, ellipAmt.length(), cx, amtBase, amountPaint);
         if (selectedSlice != null) {
+            float subBase = topY + titleH + gap + amtH + gap - sm.ascent;
             CharSequence ellipSub = TextUtils.ellipsize(selectedSlice.shareLabel, subPaint, maxTextW, TextUtils.TruncateAt.END);
-            canvas.drawText(ellipSub, 0, ellipSub.length(), cx, cy + 25f * density, subPaint);
+            canvas.drawText(ellipSub, 0, ellipSub.length(), cx, subBase, subPaint);
         }
     }
 }

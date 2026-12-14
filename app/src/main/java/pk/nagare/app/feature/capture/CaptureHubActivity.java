@@ -6,6 +6,7 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
 import android.net.Uri;
 import android.os.Bundle;
 import android.provider.Settings;
@@ -30,6 +31,9 @@ import androidx.annotation.Nullable;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.app.NotificationManagerCompat;
 import androidx.core.content.ContextCompat;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
 
 import com.google.android.material.button.MaterialButton;
 import com.google.android.material.card.MaterialCardView;
@@ -39,7 +43,9 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.regex.Pattern;
 
 import pk.nagare.app.R;
@@ -90,6 +96,8 @@ public final class CaptureHubActivity extends AppCompatActivity {
     private boolean isImportingBackfill = false;
     private boolean isImportingSim = false;
     @Nullable private BackfillScanSummary pendingBackfill = null;
+    private final Map<String, String> noteDrafts = new HashMap<>();
+    private final Map<String, String> catDrafts = new HashMap<>();
 
     private final ActivityResultLauncher<String[]> smsPermLauncher = registerForActivityResult(
             new ActivityResultContracts.RequestMultiplePermissions(),
@@ -106,8 +114,15 @@ public final class CaptureHubActivity extends AppCompatActivity {
     @Override
     protected void onCreate(@Nullable Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        NagareUiUtils.configureSystemBars(this);
         binding = ActivityCaptureHubBinding.inflate(getLayoutInflater());
         setContentView(binding.getRoot());
+
+        ViewCompat.setOnApplyWindowInsetsListener(binding.captureRoot, (v, insets) -> {
+            Insets sys = insets.getInsets(WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.ime());
+            v.setPadding(0, sys.top, 0, sys.bottom);
+            return insets;
+        });
 
         bridge = ((NagareApplication) getApplication()).getAppContainer().getBridge();
         binding.toolbarCapture.setNavigationOnClickListener(v -> finish());
@@ -172,8 +187,8 @@ public final class CaptureHubActivity extends AppCompatActivity {
         String label = (sms && notif) ? "SMS + Alerts" : (sms ? "SMS Active" : (notif ? "Alerts Active" : "Setup Needed"));
         boolean active = sms || notif;
         binding.tvLiveStatusPill.setText(label);
-        binding.tvLiveStatusPill.getBackground().setTint(ContextCompat.getColor(
-                this, active ? R.color.nagare_inflow_container : R.color.nagare_attention_container));
+        ViewCompat.setBackgroundTintList(binding.tvLiveStatusPill, ColorStateList.valueOf(ContextCompat.getColor(
+                this, active ? R.color.nagare_inflow_container : R.color.nagare_attention_container)));
         binding.tvLiveStatusPill.setTextColor(ContextCompat.getColor(
                 this, active ? R.color.nagare_inflow : R.color.nagare_attention));
         binding.btnAllowSms.setText(sms ? "SMS Granted" : "Allow SMS");
@@ -315,7 +330,15 @@ public final class CaptureHubActivity extends AppCompatActivity {
 
             EditText etNote = new EditText(this);
             etNote.setHint(txn.getMerchant() != null ? txn.getMerchant() : "Add note / reason");
-            if (txn.getNote() != null) etNote.setText(txn.getNote());
+            String initialNote = noteDrafts.containsKey(txn.getId()) ? noteDrafts.get(txn.getId()) : txn.getNote();
+            if (initialNote != null) etNote.setText(initialNote);
+            etNote.addTextChangedListener(new TextWatcher() {
+                @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+                @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+                @Override public void afterTextChanged(Editable s) {
+                    noteDrafts.put(txn.getId(), s != null ? s.toString() : "");
+                }
+            });
             etNote.setSingleLine(true);
             etNote.setImeOptions(EditorInfo.IME_ACTION_DONE);
             etNote.setTextColor(ContextCompat.getColor(this, R.color.nagare_text_primary));
@@ -324,7 +347,7 @@ public final class CaptureHubActivity extends AppCompatActivity {
             elp.topMargin = NagareUiUtils.dp(this, 8);
             box.addView(etNote, elp);
 
-            final String[] chosenCat = {txn.getCategoryId()};
+            final String[] chosenCat = {catDrafts.containsKey(txn.getId()) ? catDrafts.get(txn.getId()) : txn.getCategoryId()};
             boolean supportsCat = TransactionType.OUTFLOW.name().equals(txn.getType()) || TransactionType.INFLOW.name().equals(txn.getType());
             if (supportsCat) {
                 String targetKind = TransactionType.INFLOW.name().equals(txn.getType()) ? "INCOME" : "EXPENSE";
@@ -339,7 +362,10 @@ public final class CaptureHubActivity extends AppCompatActivity {
                 cg.setSingleSelection(true);
                 for (CategoryEntity c : filtered) {
                     Chip chip = NagareUiUtils.createFilterChip(this, c.getName(), c.getId().equals(chosenCat[0]));
-                    chip.setOnClickListener(v -> chosenCat[0] = c.getId());
+                    chip.setOnClickListener(v -> {
+                        chosenCat[0] = c.getId();
+                        catDrafts.put(txn.getId(), c.getId());
+                    });
                     cg.addView(chip);
                 }
                 hsv.addView(cg);
@@ -352,7 +378,11 @@ public final class CaptureHubActivity extends AppCompatActivity {
                 String n = etNote.getText().toString().trim();
                 bridge.updateTransactionNote(
                         txn.getId(), n.isEmpty() ? null : n, chosenCat[0], supportsCat, true,
-                        u -> showMsg("Annotated " + (txn.getMerchant() != null ? txn.getMerchant() : txn.getAccountName())),
+                        u -> {
+                            noteDrafts.remove(txn.getId());
+                            catDrafts.remove(txn.getId());
+                            showMsg("Annotated " + (txn.getMerchant() != null ? txn.getMerchant() : txn.getAccountName()));
+                        },
                         this::showMsg
                 );
             };
@@ -431,7 +461,8 @@ public final class CaptureHubActivity extends AppCompatActivity {
             TextView pill = new TextView(this);
             pill.setText(needsNotif ? "Needs Access" : "Active");
             pill.setBackgroundResource(R.drawable.bg_pill);
-            pill.getBackground().setTint(ContextCompat.getColor(this, needsNotif ? R.color.nagare_attention_container : R.color.nagare_inflow_container));
+            ViewCompat.setBackgroundTintList(pill, ColorStateList.valueOf(ContextCompat.getColor(
+                    this, needsNotif ? R.color.nagare_attention_container : R.color.nagare_inflow_container)));
             pill.setTextColor(ContextCompat.getColor(this, needsNotif ? R.color.nagare_attention : R.color.nagare_inflow));
             pill.setPadding(NagareUiUtils.dp(this, 10), NagareUiUtils.dp(this, 3), NagareUiUtils.dp(this, 10), NagareUiUtils.dp(this, 3));
             pill.setTextSize(11f);
@@ -618,7 +649,7 @@ public final class CaptureHubActivity extends AppCompatActivity {
         if (res instanceof SmsParseResult.Matched) {
             ParsedSmsTransaction tx = ((SmsParseResult.Matched) res).getTransaction();
             binding.tvSimBadge.setText("Matched · " + tx.getProvider().getDisplayName());
-            binding.tvSimBadge.getBackground().setTint(ContextCompat.getColor(this, R.color.nagare_inflow_container));
+            ViewCompat.setBackgroundTintList(binding.tvSimBadge, ColorStateList.valueOf(ContextCompat.getColor(this, R.color.nagare_inflow_container)));
             binding.tvSimBadge.setTextColor(ContextCompat.getColor(this, R.color.nagare_inflow));
 
             StringBuilder sb = new StringBuilder();
@@ -638,13 +669,13 @@ public final class CaptureHubActivity extends AppCompatActivity {
             binding.btnSimImport.setVisibility(View.VISIBLE);
         } else if (res instanceof SmsParseResult.Rejected) {
             binding.tvSimBadge.setText("Rejected");
-            binding.tvSimBadge.getBackground().setTint(ContextCompat.getColor(this, R.color.nagare_outflow_container));
+            ViewCompat.setBackgroundTintList(binding.tvSimBadge, ColorStateList.valueOf(ContextCompat.getColor(this, R.color.nagare_outflow_container)));
             binding.tvSimBadge.setTextColor(ContextCompat.getColor(this, R.color.nagare_outflow));
             binding.tvSimDetails.setText("Noise Filter: " + ((SmsParseResult.Rejected) res).getReason());
             binding.btnSimImport.setVisibility(View.GONE);
         } else {
             binding.tvSimBadge.setText("Unrecognized");
-            binding.tvSimBadge.getBackground().setTint(ContextCompat.getColor(this, R.color.nagare_attention_container));
+            ViewCompat.setBackgroundTintList(binding.tvSimBadge, ColorStateList.valueOf(ContextCompat.getColor(this, R.color.nagare_attention_container)));
             binding.tvSimBadge.setTextColor(ContextCompat.getColor(this, R.color.nagare_attention));
             binding.tvSimDetails.setText("Did not match a built-in rule. Add a Custom Rule in the Rules tab.");
             binding.btnSimImport.setVisibility(View.GONE);
@@ -652,6 +683,7 @@ public final class CaptureHubActivity extends AppCompatActivity {
     }
 
     private void showMsg(@NonNull String msg) {
+        if (isFinishing() || isDestroyed()) return;
         NagareUiUtils.showSnackbar(binding.captureRoot, msg);
     }
 }

@@ -190,6 +190,7 @@ public final class InsightsFragment extends Fragment {
             Chip c = NagareUiUtils.createFilterChip(requireContext(), acct.getName(), acct.getId().equals(selectedAccountId));
             c.setOnClickListener(v -> {
                 selectedAccountId = acct.getId().equals(selectedAccountId) ? null : acct.getId();
+                rebuildAccountChips();
                 rebindPeriodQueries();
             });
             binding.chipGroupInsAccounts.addView(c);
@@ -474,6 +475,8 @@ public final class InsightsFragment extends Fragment {
 
     private void renderTopActivity() {
         if (binding == null) return;
+        boolean hasData = flowTotals.getInflowPaisa() > 0L || flowTotals.getOutflowPaisa() > 0L || !categoryRows.isEmpty();
+        binding.cardTopActivity.setVisibility(hasData && (!topMerchants.isEmpty() || !topPeople.isEmpty()) ? View.VISIBLE : View.GONE);
         Context ctx = requireContext();
         UserPreferences prefs = host.currentPrefs();
         boolean masked = host.isPrivacyMasked();

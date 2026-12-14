@@ -5,10 +5,17 @@ import android.content.res.Configuration;
 import android.graphics.Color;
 import android.view.View;
 
+import androidx.activity.EdgeToEdge;
 import androidx.annotation.ColorInt;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.content.ContextCompat;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
 
 import com.google.android.material.chip.Chip;
 import com.google.android.material.snackbar.Snackbar;
@@ -217,20 +224,55 @@ public final class NagareUiUtils {
         return chip;
     }
 
-    public static void showSnackbar(@NonNull View anchor, @NonNull String message) {
-        Snackbar sb = Snackbar.make(anchor, message, Snackbar.LENGTH_SHORT);
-        styleSnackbar(anchor.getContext(), sb);
+    public static void configureSystemBars(@NonNull AppCompatActivity activity) {
+        EdgeToEdge.enable(activity);
+        boolean dark = isDarkTheme(activity);
+        WindowInsetsControllerCompat ctrl = WindowCompat.getInsetsController(
+                activity.getWindow(), activity.getWindow().getDecorView());
+        ctrl.setAppearanceLightStatusBars(!dark);
+        ctrl.setAppearanceLightNavigationBars(!dark);
+    }
+
+    public static void applyBottomSheetInsets(@NonNull View contentView, int baseBottomDp) {
+        int baseBottomPx = dp(contentView.getContext(), baseBottomDp);
+        ViewCompat.setOnApplyWindowInsetsListener(contentView, (v, windowInsets) -> {
+            Insets bars = windowInsets.getInsets(
+                    WindowInsetsCompat.Type.navigationBars() | WindowInsetsCompat.Type.ime());
+            v.setPadding(v.getPaddingLeft(), v.getPaddingTop(), v.getPaddingRight(), baseBottomPx + bars.bottom);
+            return windowInsets;
+        });
+        ViewCompat.requestApplyInsets(contentView);
+    }
+
+    public static void showSnackbar(@NonNull View container, @NonNull String message) {
+        showSnackbar(container, message, null);
+    }
+
+    public static void showSnackbar(@NonNull View container, @NonNull String message, @Nullable View anchorView) {
+        Snackbar sb = Snackbar.make(container, message, Snackbar.LENGTH_SHORT);
+        if (anchorView != null) sb.setAnchorView(anchorView);
+        styleSnackbar(container.getContext(), sb);
         sb.show();
     }
 
     public static void showUndoSnackbar(
-            @NonNull View anchor,
+            @NonNull View container,
             @NonNull String message,
             @NonNull Runnable onUndo
     ) {
-        Snackbar sb = Snackbar.make(anchor, message, Snackbar.LENGTH_LONG)
+        showUndoSnackbar(container, message, null, onUndo);
+    }
+
+    public static void showUndoSnackbar(
+            @NonNull View container,
+            @NonNull String message,
+            @Nullable View anchorView,
+            @NonNull Runnable onUndo
+    ) {
+        Snackbar sb = Snackbar.make(container, message, Snackbar.LENGTH_LONG)
                 .setAction("UNDO", v -> onUndo.run());
-        styleSnackbar(anchor.getContext(), sb);
+        if (anchorView != null) sb.setAnchorView(anchorView);
+        styleSnackbar(container.getContext(), sb);
         sb.show();
     }
 

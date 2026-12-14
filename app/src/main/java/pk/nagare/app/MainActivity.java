@@ -4,12 +4,16 @@ import android.content.Intent;
 import android.os.Bundle;
 import android.view.MenuItem;
 import android.view.View;
+import android.view.ViewGroup;
 
 import androidx.activity.OnBackPressedCallback;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.content.ContextCompat;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
 import androidx.fragment.app.Fragment;
 import androidx.fragment.app.FragmentTransaction;
 import androidx.lifecycle.LiveData;
@@ -19,7 +23,9 @@ import com.google.android.material.badge.BadgeDrawable;
 import com.google.android.material.badge.BadgeUtils;
 import com.google.android.material.badge.ExperimentalBadgeUtils;
 
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 import pk.nagare.app.app.NagareApplication;
 import pk.nagare.app.bridge.NagareBridge;
@@ -71,12 +77,15 @@ public final class MainActivity extends AppCompatActivity implements NagareHost 
     private LiveData<Integer> needsNoteCountLive;
     @NonNull private UserPreferences cachedPrefs = new UserPreferences();
     @Nullable private BadgeDrawable captureBadge;
+    private final Set<String> deletingTxnIds = new HashSet<>();
 
     @Override
     protected void onCreate(@Nullable Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        NagareUiUtils.configureSystemBars(this);
         binding = ActivityMainBinding.inflate(getLayoutInflater());
         setContentView(binding.getRoot());
+        setupEdgeToEdgeInsets();
 
         NagareApplication app = (NagareApplication) getApplication();
         bridge = app.getAppContainer().getBridge();
@@ -106,6 +115,41 @@ public final class MainActivity extends AppCompatActivity implements NagareHost 
         setupBackNavigation();
 
         binding.fabAdd.setOnClickListener(v -> openQuickAdd("OUTFLOW"));
+    }
+
+    private void setupEdgeToEdgeInsets() {
+        ViewCompat.setOnApplyWindowInsetsListener(binding.rootCoordinator, (v, insets) -> {
+            Insets sys = insets.getInsets(WindowInsetsCompat.Type.systemBars());
+            binding.appBarLayout.setPadding(0, sys.top, 0, 0);
+            binding.bottomNav.setPadding(0, 0, 0, sys.bottom);
+            return insets;
+        });
+
+        int fabGapPx = NagareUiUtils.dp(this, 16);
+        binding.bottomNav.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            int navH = b - t;
+            if (navH <= 0) return;
+            ViewGroup.MarginLayoutParams flp = (ViewGroup.MarginLayoutParams) binding.fragmentContainer.getLayoutParams();
+            if (flp.bottomMargin != navH) {
+                flp.bottomMargin = navH;
+                binding.fragmentContainer.setLayoutParams(flp);
+            }
+            ViewGroup.MarginLayoutParams fabLp = (ViewGroup.MarginLayoutParams) binding.fabAdd.getLayoutParams();
+            int targetFabBottom = navH + fabGapPx;
+            if (fabLp.bottomMargin != targetFabBottom) {
+                fabLp.bottomMargin = targetFabBottom;
+                binding.fabAdd.setLayoutParams(fabLp);
+            }
+        });
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (captureBadge != null && binding != null) {
+            BadgeUtils.detachBadgeDrawable(captureBadge, binding.toolbar, R.id.action_capture);
+            captureBadge = null;
+        }
+        super.onDestroy();
     }
 
     private void setupFragments(@Nullable Bundle savedInstanceState) {
@@ -312,14 +356,20 @@ public final class MainActivity extends AppCompatActivity implements NagareHost 
 
     @Override
     public void deleteTransactionWithUndo(@NonNull TransactionSummaryRow txn, @Nullable Runnable onFailure) {
+        if (!deletingTxnIds.add(txn.getId())) return;
         bridge.softDeleteTransaction(
                 txn.getId(),
-                u -> NagareUiUtils.showUndoSnackbar(
-                        binding.rootCoordinator,
-                        "Deleted " + NagareUiUtils.titleFor(txn),
-                        () -> bridge.restoreTransaction(txn.getId(), r -> {}, this::showMessage)
-                ),
+                u -> {
+                    deletingTxnIds.remove(txn.getId());
+                    if (isFinishing() || isDestroyed()) return;
+                    showUndoMessage(
+                            "Deleted " + NagareUiUtils.titleFor(txn),
+                            () -> bridge.restoreTransaction(txn.getId(), r -> {}, this::showMessage)
+                    );
+                },
                 err -> {
+                    deletingTxnIds.remove(txn.getId());
+                    if (isFinishing() || isDestroyed()) return;
                     if (onFailure != null) onFailure.run();
                     showMessage(err);
                 }
@@ -327,7 +377,14 @@ public final class MainActivity extends AppCompatActivity implements NagareHost 
     }
 
     @Override
+    public void showUndoMessage(@NonNull String message, @NonNull Runnable onUndo) {
+        if (isFinishing() || isDestroyed()) return;
+        NagareUiUtils.showUndoSnackbar(binding.rootCoordinator, message, binding.bottomNav, onUndo);
+    }
+
+    @Override
     public void showMessage(@NonNull String message) {
-        NagareUiUtils.showSnackbar(binding.rootCoordinator, message);
+        if (isFinishing() || isDestroyed()) return;
+        NagareUiUtils.showSnackbar(binding.rootCoordinator, message, binding.bottomNav);
     }
 }

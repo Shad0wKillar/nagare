@@ -130,6 +130,16 @@ public final class TransactionListAdapter extends ListAdapter<TransactionListAda
         return item instanceof TransactionItem ? ((TransactionItem) item).row : null;
     }
 
+    public int indexOfTransactionId(@NonNull String txnId) {
+        for (int i = 0; i < getItemCount(); i++) {
+            Item item = getItem(i);
+            if (item instanceof TransactionItem && txnId.equals(((TransactionItem) item).row.getId())) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
     @NonNull
     @Override
     public RecyclerView.ViewHolder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {

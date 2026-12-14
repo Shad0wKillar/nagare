@@ -18,6 +18,13 @@
 -keepclassmembers class pk.nagare.core.database.** {
     *** Companion;
 }
+-keep,includedescriptorclasses class pk.nagare.core.sync.**$$serializer { *; }
+-keepclassmembers class pk.nagare.core.sync.** {
+    *** Companion;
+}
+-keepclasseswithmembers class pk.nagare.core.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}
 
 # Keep Room database & WorkManager workers
 -keep class * extends androidx.room.RoomDatabase

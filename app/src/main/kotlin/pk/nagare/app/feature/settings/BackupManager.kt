@@ -9,6 +9,8 @@ import androidx.core.content.FileProvider
 import androidx.room.withTransaction
 import androidx.work.WorkManager
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -217,6 +219,7 @@ data class BackupPreview(
 object BackupManager {
     private const val MAX_BACKUP_BYTES = 25 * 1024 * 1024 // 25 MB hard cap
     private const val CAPTURE_WORK_NAME = "nagare_capture_process"
+    private val restoreMutex = Mutex()
 
     private val json = Json {
         prettyPrint = true
@@ -460,47 +463,49 @@ object BackupManager {
 
     suspend fun restoreAtomic(context: Context, db: NagareDatabase, snapshot: NagareBackupSnapshot) =
         withContext(Dispatchers.IO) {
-            validateSnapshot(snapshot)
-            // Cancel any pending background capture worker so it cannot race the atomic wipe & restore
-            runCatching { WorkManager.getInstance(context).cancelUniqueWork(CAPTURE_WORK_NAME) }
+            restoreMutex.withLock {
+                validateSnapshot(snapshot)
+                // Cancel any pending background capture worker so it cannot race the atomic wipe & restore
+                runCatching { WorkManager.getInstance(context).cancelUniqueWork(CAPTURE_WORK_NAME) }
 
-            val dao = db.backupDao()
-            db.withTransaction {
-                // 1. Demote existing transactions to DRAFT so immutability triggers allow clean wipe
-                dao.demoteAllTransactionsToDraft()
-                dao.clearIouAllocations()
-                dao.clearCapturedEventLinks()
-                dao.clearRawCapturedEvents()
-                dao.clearTransactionRevisions()
-                dao.clearPostings()
-                dao.clearTransactions()
-                dao.clearBalanceObservations()
-                dao.clearAccounts()
-                dao.clearPeople()
-                dao.clearCategories()
-                dao.clearLedgerAccounts()
-                dao.clearSmsRules()
-                dao.clearSyncOutbox()
+                val dao = db.backupDao()
+                db.withTransaction {
+                    // 1. Demote existing transactions to DRAFT so immutability triggers allow clean wipe
+                    dao.demoteAllTransactionsToDraft()
+                    dao.clearIouAllocations()
+                    dao.clearCapturedEventLinks()
+                    dao.clearRawCapturedEvents()
+                    dao.clearTransactionRevisions()
+                    dao.clearPostings()
+                    dao.clearTransactions()
+                    dao.clearBalanceObservations()
+                    dao.clearAccounts()
+                    dao.clearPeople()
+                    dao.clearCategories()
+                    dao.clearLedgerAccounts()
+                    dao.clearSmsRules()
+                    dao.clearSyncOutbox()
 
-                // 2. Insert parent tables in FK-safe order (null out device-local raw event IDs)
-                dao.insertLedgerAccounts(snapshot.ledgerAccounts.map { it.toEntity() })
-                dao.insertCategories(snapshot.categories.map { it.toEntity() })
-                dao.insertPeople(snapshot.people.map { it.toEntity() })
-                dao.insertAccounts(snapshot.accounts.map { it.toEntity().copy(lastBankReportRawEventId = null) })
-                dao.insertSmsRules(snapshot.smsRules.map { it.toEntity() })
+                    // 2. Insert parent tables in FK-safe order (null out device-local raw event IDs)
+                    dao.insertLedgerAccounts(snapshot.ledgerAccounts.map { it.toEntity() })
+                    dao.insertCategories(snapshot.categories.map { it.toEntity() })
+                    dao.insertPeople(snapshot.people.map { it.toEntity() })
+                    dao.insertAccounts(snapshot.accounts.map { it.toEntity().copy(lastBankReportRawEventId = null) })
+                    dao.insertSmsRules(snapshot.smsRules.map { it.toEntity() })
 
-                // 3. Insert transactions as DRAFT first, insert postings, then flip POSTED (triggers verify balance!)
-                val draftTxns = snapshot.transactions.map {
-                    it.toEntity().copy(ledgerState = LedgerState.DRAFT.name, rawMessageId = null)
-                }
-                dao.insertTransactions(draftTxns)
-                dao.insertPostings(snapshot.postings.map { it.toEntity() })
-                for (txn in snapshot.transactions) {
-                    if (txn.ledgerState == LedgerState.POSTED.name) {
-                        dao.markTransactionPosted(txn.id)
+                    // 3. Insert transactions as DRAFT first, insert postings, then flip POSTED (triggers verify balance!)
+                    val draftTxns = snapshot.transactions.map {
+                        it.toEntity().copy(ledgerState = LedgerState.DRAFT.name, rawMessageId = null)
                     }
+                    dao.insertTransactions(draftTxns)
+                    dao.insertPostings(snapshot.postings.map { it.toEntity() })
+                    for (txn in snapshot.transactions) {
+                        if (txn.ledgerState == LedgerState.POSTED.name) {
+                            dao.markTransactionPosted(txn.id)
+                        }
+                    }
+                    dao.insertIouAllocations(snapshot.iouAllocations.map { it.toEntity() })
                 }
-                dao.insertIouAllocations(snapshot.iouAllocations.map { it.toEntity() })
             }
         }
 

@@ -1,6 +1,9 @@
 package pk.nagare.app.feature.ledger;
 
 import android.content.Context;
+import android.graphics.Canvas;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.Drawable;
 import android.os.Bundle;
 import android.text.Editable;
 import android.text.TextWatcher;
@@ -10,6 +13,7 @@ import android.view.ViewGroup;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.core.content.ContextCompat;
 import androidx.fragment.app.Fragment;
 import androidx.lifecycle.LiveData;
 import androidx.recyclerview.widget.ItemTouchHelper;
@@ -94,7 +98,13 @@ public final class LedgerFragment extends Fragment {
         binding.rvLedger.setLayoutManager(new LinearLayoutManager(requireContext()));
         binding.rvLedger.setAdapter(adapter);
 
-        // Safe swipe-left-to-delete with Undo snackbar & restore on failure
+        // Safe swipe-left-to-delete with red destructive background, trash icon, and ID-based failure recovery
+        ColorDrawable deleteBg = new ColorDrawable(ContextCompat.getColor(requireContext(), pk.nagare.app.R.color.nagare_outflow_container));
+        Drawable deleteIcon = ContextCompat.getDrawable(requireContext(), pk.nagare.app.R.drawable.ic_delete);
+        if (deleteIcon != null) {
+            deleteIcon.setTint(ContextCompat.getColor(requireContext(), pk.nagare.app.R.color.nagare_outflow));
+        }
+
         ItemTouchHelper swipeHelper = new ItemTouchHelper(new ItemTouchHelper.SimpleCallback(0, ItemTouchHelper.LEFT) {
             @Override
             public boolean onMove(@NonNull RecyclerView rv, @NonNull RecyclerView.ViewHolder vh, @NonNull RecyclerView.ViewHolder target) {
@@ -108,11 +118,34 @@ public final class LedgerFragment extends Fragment {
             }
 
             @Override
+            public void onChildDraw(@NonNull Canvas c, @NonNull RecyclerView rv, @NonNull RecyclerView.ViewHolder vh, float dX, float dY, int actionState, boolean isCurrentlyActive) {
+                View iv = vh.itemView;
+                if (dX < 0f) {
+                    deleteBg.setBounds(iv.getRight() + (int) dX, iv.getTop(), iv.getRight(), iv.getBottom());
+                    deleteBg.draw(c);
+                    if (deleteIcon != null) {
+                        int iconSize = NagareUiUtils.dp(requireContext(), 24);
+                        int margin = NagareUiUtils.dp(requireContext(), 20);
+                        int top = iv.getTop() + (iv.getHeight() - iconSize) / 2;
+                        int right = iv.getRight() - margin;
+                        deleteIcon.setBounds(right - iconSize, top, right, top + iconSize);
+                        deleteIcon.draw(c);
+                    }
+                }
+                super.onChildDraw(c, rv, vh, dX, dY, actionState, isCurrentlyActive);
+            }
+
+            @Override
             public void onSwiped(@NonNull RecyclerView.ViewHolder vh, int direction) {
                 int pos = vh.getBindingAdapterPosition();
+                if (pos == RecyclerView.NO_POSITION) return;
                 TransactionSummaryRow row = adapter.getTransactionAt(pos);
                 if (row == null) return;
-                host.deleteTransactionWithUndo(row, () -> adapter.notifyItemChanged(pos));
+                String rowId = row.getId();
+                host.deleteTransactionWithUndo(row, () -> {
+                    int idx = adapter.indexOfTransactionId(rowId);
+                    if (idx >= 0) adapter.notifyItemChanged(idx);
+                });
             }
         });
         swipeHelper.attachToRecyclerView(binding.rvLedger);
@@ -154,12 +187,34 @@ public final class LedgerFragment extends Fragment {
 
         host.getAccountsLive().observe(getViewLifecycleOwner(), list -> {
             accounts = list != null ? list : Collections.emptyList();
+            // Auto-clear stale account filter if a Backup Restore or Archive removed it
+            if (selectedAccountId != null) {
+                boolean found = false;
+                for (AccountWithBalanceRow a : accounts) {
+                    if (selectedAccountId.equals(a.getId())) { found = true; break; }
+                }
+                if (!found) {
+                    selectedAccountId = null;
+                    rebindQueries();
+                }
+            }
             rebuildScopeChips();
             rebindRunningBalanceQueries();
         });
 
         host.getCategoriesLive().observe(getViewLifecycleOwner(), list -> {
             categories = list != null ? list : Collections.emptyList();
+            if (selectedCategoryId != null) {
+                boolean found = false;
+                for (CategoryEntity c : categories) {
+                    if (selectedCategoryId.equals(c.getId())) { found = true; break; }
+                }
+                if (!found) {
+                    selectedCategoryId = null;
+                    selectedCategoryFallbackName = null;
+                    rebindQueries();
+                }
+            }
             rebuildScopeChips();
         });
 
@@ -260,8 +315,8 @@ public final class LedgerFragment extends Fragment {
         if (binding == null) return;
         binding.chipGroupLedgerScope.removeAllViews();
 
-        // Date cycle chip
-        String dateText = customDateLabel != null ? customDateLabel : selectedDateFilter;
+        // Date cycle chip with visual dropdown cue
+        String dateText = (customDateLabel != null ? customDateLabel : selectedDateFilter) + " ▾";
         Chip dateChip = NagareUiUtils.createFilterChip(requireContext(), dateText, true);
         dateChip.setOnClickListener(v -> {
             if (customStartEpochMs != null) {
@@ -445,13 +500,14 @@ public final class LedgerFragment extends Fragment {
         long totalIn = 0L;
         long totalOut = 0L;
         for (TransactionSummaryRow r : filtered) {
+            long attributedFee = feeAttributedToSelection(r);
             if (TransactionType.INFLOW.name().equals(r.getType())) {
                 totalIn += r.getAmountPaisa();
-                totalOut += r.getFeePaisa();
+                totalOut += attributedFee;
             } else if (TransactionType.OUTFLOW.name().equals(r.getType())) {
-                totalOut += r.getAmountPaisa() + r.getFeePaisa();
+                totalOut += r.getAmountPaisa() + attributedFee;
             } else {
-                totalOut += r.getFeePaisa();
+                totalOut += attributedFee;
             }
         }
 
@@ -490,13 +546,14 @@ public final class LedgerFragment extends Fragment {
             long dayIn = 0L;
             long dayOut = 0L;
             for (TransactionSummaryRow r : dayRows) {
+                long attributedFee = feeAttributedToSelection(r);
                 if (TransactionType.INFLOW.name().equals(r.getType())) {
                     dayIn += r.getAmountPaisa();
-                    dayOut += r.getFeePaisa();
+                    dayOut += attributedFee;
                 } else if (TransactionType.OUTFLOW.name().equals(r.getType())) {
-                    dayOut += r.getAmountPaisa() + r.getFeePaisa();
+                    dayOut += r.getAmountPaisa() + attributedFee;
                 } else {
-                    dayOut += r.getFeePaisa();
+                    dayOut += attributedFee;
                 }
             }
             String dayLabel = d.equals(today) ? "Today"
@@ -507,6 +564,16 @@ public final class LedgerFragment extends Fragment {
             }
         }
         adapter.submitList(items);
+    }
+
+    private long feeAttributedToSelection(@NonNull TransactionSummaryRow r) {
+        if (r.getFeePaisa() <= 0L) return 0L;
+        if (selectedAccountId == null) return r.getFeePaisa();
+        boolean withheld = "WITHHELD_FROM_DESTINATION".equals(r.getFeeTreatment());
+        String payerAccountId = withheld
+                ? (r.getCounterAccountId() != null ? r.getCounterAccountId() : r.getAccountId())
+                : r.getAccountId();
+        return selectedAccountId.equals(payerAccountId) ? r.getFeePaisa() : 0L;
     }
 
     @Override

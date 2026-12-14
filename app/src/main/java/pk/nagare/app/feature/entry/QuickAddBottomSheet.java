@@ -83,11 +83,39 @@ public final class QuickAddBottomSheet extends BottomSheetDialogFragment {
     }
 
     @Override
-    public void onViewCreated(@NonNull View view, @Nullable Bundle savedInstanceState) {
-        super.onViewCreated(view, savedInstanceState);
-        if (getArguments() != null) {
+    public void onCreate(@Nullable Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        if (savedInstanceState != null) {
+            entryType = savedInstanceState.getString("entryType", "OUTFLOW");
+            iouLentByMe = savedInstanceState.getBoolean("iouLentByMe", true);
+            expression = savedInstanceState.getString("expression", "");
+            selectedAccountId = savedInstanceState.getString("selectedAccountId");
+            selectedToAccountId = savedInstanceState.getString("selectedToAccountId");
+            selectedCategoryId = savedInstanceState.getString("selectedCategoryId");
+            selectedPersonId = savedInstanceState.getString("selectedPersonId");
+            activeCommandId = savedInstanceState.getString("activeCommandId", NagareBridge.nextUlid());
+        } else if (getArguments() != null) {
             entryType = getArguments().getString(ARG_INITIAL_TYPE, "OUTFLOW");
         }
+    }
+
+    @Override
+    public void onSaveInstanceState(@NonNull Bundle outState) {
+        super.onSaveInstanceState(outState);
+        outState.putString("entryType", entryType);
+        outState.putBoolean("iouLentByMe", iouLentByMe);
+        outState.putString("expression", expression);
+        outState.putString("selectedAccountId", selectedAccountId);
+        outState.putString("selectedToAccountId", selectedToAccountId);
+        outState.putString("selectedCategoryId", selectedCategoryId);
+        outState.putString("selectedPersonId", selectedPersonId);
+        outState.putString("activeCommandId", activeCommandId);
+    }
+
+    @Override
+    public void onViewCreated(@NonNull View view, @Nullable Bundle savedInstanceState) {
+        super.onViewCreated(view, savedInstanceState);
+        NagareUiUtils.applyBottomSheetInsets(binding.quickAddContent, 24);
 
         switch (entryType) {
             case "INFLOW": binding.toggleEntryType.check(R.id.btnTypeInflow); break;
@@ -95,6 +123,7 @@ public final class QuickAddBottomSheet extends BottomSheetDialogFragment {
             case "IOU": binding.toggleEntryType.check(R.id.btnTypeIou); break;
             default: binding.toggleEntryType.check(R.id.btnTypeOutflow); break;
         }
+        binding.toggleIouDirection.check(iouLentByMe ? R.id.btnIouLent : R.id.btnIouBorrowed);
 
         binding.toggleEntryType.addOnButtonCheckedListener((g, id, checked) -> {
             if (!checked) return;
@@ -111,6 +140,7 @@ public final class QuickAddBottomSheet extends BottomSheetDialogFragment {
         binding.toggleIouDirection.addOnButtonCheckedListener((g, id, checked) -> {
             if (!checked) return;
             iouLentByMe = (id == R.id.btnIouLent);
+            updateModeVisibility();
             updateAmountDisplay();
         });
 
@@ -165,7 +195,9 @@ public final class QuickAddBottomSheet extends BottomSheetDialogFragment {
             updateAmountDisplay();
         });
         binding.keyBack.setOnLongClickListener(v -> {
+            v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
             expression = "";
+            binding.tvQuickError.setVisibility(View.GONE);
             updateAmountDisplay();
             return true;
         });
@@ -176,11 +208,16 @@ public final class QuickAddBottomSheet extends BottomSheetDialogFragment {
     private void updateModeVisibility() {
         boolean isTransfer = "TRANSFER".equals(entryType);
         boolean isIou = "IOU".equals(entryType);
+        boolean hideFee = isIou && !iouLentByMe;
         binding.toggleIouDirection.setVisibility(isIou ? View.VISIBLE : View.GONE);
         binding.layoutToAccount.setVisibility(isTransfer ? View.VISIBLE : View.GONE);
         binding.layoutCategory.setVisibility(!isTransfer && !isIou ? View.VISIBLE : View.GONE);
         binding.layoutPerson.setVisibility(isIou ? View.VISIBLE : View.GONE);
         binding.tvFromAccountLabel.setText(isTransfer ? "FROM ACCOUNT" : "ACCOUNT");
+        binding.tilQuickFee.setVisibility(hideFee ? View.GONE : View.VISIBLE);
+        if (hideFee && binding.etQuickFee.getText() != null) {
+            binding.etQuickFee.setText("");
+        }
     }
 
     private void updateAmountDisplay() {
@@ -193,9 +230,14 @@ public final class QuickAddBottomSheet extends BottomSheetDialogFragment {
             binding.tvExprPreview.setVisibility(View.GONE);
         }
 
-        long display = paisa != null ? paisa : 0L;
+        if (eval.isError() || paisa == null) {
+            binding.tvAmountDisplay.setText("Invalid");
+            binding.tvAmountDisplay.setTextColor(ContextCompat.getColor(requireContext(), R.color.nagare_outflow));
+            return;
+        }
+
         String formatted = MoneyFormatter.INSTANCE.format(
-                display,
+                paisa,
                 false,
                 false,
                 host.currentPrefs().getGroupingStyle(),
@@ -314,15 +356,15 @@ public final class QuickAddBottomSheet extends BottomSheetDialogFragment {
 
         NagareBridge.ResultCallback<String> onSaved = id -> {
             isSaving = false;
+            if (!isAdded() || host == null) return;
             host.showMessage("Saved " + MoneyFormatter.INSTANCE.format(amountPaisa, false, false, host.currentPrefs().getGroupingStyle(), "PKR"));
             dismissAllowingStateLoss();
         };
         NagareBridge.ErrorCallback onErr = msg -> {
             isSaving = false;
-            if (binding != null) {
-                binding.keySave.setEnabled(true);
-                showError(msg);
-            }
+            if (!isAdded() || binding == null) return;
+            binding.keySave.setEnabled(true);
+            showError(msg);
         };
 
         switch (entryType) {

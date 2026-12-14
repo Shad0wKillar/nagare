@@ -34,5 +34,6 @@ public interface NagareHost {
     void navigateToLedger(@NonNull LedgerJumpRequest request, boolean fromInsights);
     void navigateToVault(boolean showPeople);
     void deleteTransactionWithUndo(@NonNull TransactionSummaryRow txn, @Nullable Runnable onFailure);
+    void showUndoMessage(@NonNull String message, @NonNull Runnable onUndo);
     void showMessage(@NonNull String message);
 }

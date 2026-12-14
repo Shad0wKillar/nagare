@@ -8,6 +8,9 @@ import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
 
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
@@ -43,8 +46,15 @@ public final class SettingsActivity extends AppCompatActivity {
     @Override
     protected void onCreate(@Nullable Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        NagareUiUtils.configureSystemBars(this);
         binding = ActivitySettingsBinding.inflate(getLayoutInflater());
         setContentView(binding.getRoot());
+
+        ViewCompat.setOnApplyWindowInsetsListener(binding.settingsRoot, (v, insets) -> {
+            Insets sys = insets.getInsets(WindowInsetsCompat.Type.systemBars());
+            v.setPadding(0, sys.top, 0, sys.bottom);
+            return insets;
+        });
 
         bridge = ((NagareApplication) getApplication()).getAppContainer().getBridge();
         binding.toolbarSettings.setNavigationOnClickListener(v -> finish());
@@ -72,7 +82,7 @@ public final class SettingsActivity extends AppCompatActivity {
         });
 
         binding.toggleTheme.addOnButtonCheckedListener((g, id, checked) -> {
-            if (!checked || bindingPrefs) return;
+            if (!checked || bindingPrefs || backupBusy) return;
             ThemeMode mode = id == R.id.btnThemeLight ? ThemeMode.LIGHT
                     : (id == R.id.btnThemeSystem ? ThemeMode.SYSTEM : ThemeMode.DARK);
             bridge.setThemeMode(mode);
@@ -181,13 +191,18 @@ public final class SettingsActivity extends AppCompatActivity {
 
     private void setBackupBusy(boolean busy, @NonNull String exportLabel, @NonNull String restoreLabel) {
         backupBusy = busy;
+        if (isFinishing() || isDestroyed() || binding == null) return;
         binding.btnExportJson.setEnabled(!busy);
         binding.btnRestoreJson.setEnabled(!busy);
+        binding.btnThemeDark.setEnabled(!busy);
+        binding.btnThemeLight.setEnabled(!busy);
+        binding.btnThemeSystem.setEnabled(!busy);
         binding.btnExportJson.setText(exportLabel);
         binding.btnRestoreJson.setText(restoreLabel);
     }
 
     private void showMsg(@NonNull String msg) {
+        if (isFinishing() || isDestroyed() || binding == null) return;
         NagareUiUtils.showSnackbar(binding.settingsRoot, msg);
     }
 }
