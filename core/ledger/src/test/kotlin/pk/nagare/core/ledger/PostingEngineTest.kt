@@ -1,0 +1,97 @@
+package pk.nagare.core.ledger
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
+import org.junit.Test
+import pk.nagare.core.model.BookClass
+import pk.nagare.core.model.FeeTreatment
+
+class PostingEngineTest {
+
+    private val system = SystemLedgerIds(
+        incomeLedgerId = "sys_income",
+        expenseLedgerId = "sys_expense",
+        feesExpenseLedgerId = "sys_fees",
+        openingEquityLedgerId = "sys_opening",
+        adjustmentEquityLedgerId = "sys_adjust",
+    )
+
+    @Test
+    fun atmWithdrawalAndCashSpendScenarioMatchesExactPaisa() {
+        // Starting with Bank PKR 10,000, withdraw PKR 1,000 with PKR 20 fee, then spend PKR 250 cash.
+        // Expected: Bank = 8,980, Cash = 750, Net Worth = 9,730, Total Spending = 270 (250 + 20 fee).
+        val allPostings = mutableListOf<PostingLine>()
+        allPostings += PostingEngine.forOpeningBalance("bank", BookClass.ASSET, 1_000_000L, system)
+        allPostings += PostingEngine.forTransfer("bank", "cash", 100_000L, feePaisa = 2_000L, system = system)
+        allPostings += PostingEngine.forOutflow("cash", 25_000L, feePaisa = 0L, categoryId = "cat_food", system = system)
+
+        assertEquals(0L, allPostings.sumOf { it.signedPaisa })
+        val bankBal = allPostings.filter { it.ledgerAccountId == "bank" }.sumOf { it.signedPaisa }
+        val cashBal = allPostings.filter { it.ledgerAccountId == "cash" }.sumOf { it.signedPaisa }
+        val spending = allPostings
+            .filter { it.ledgerAccountId == system.expenseLedgerId || it.ledgerAccountId == system.feesExpenseLedgerId }
+            .sumOf { it.signedPaisa }
+
+        assertEquals(898_000L, bankBal)
+        assertEquals(75_000L, cashBal)
+        assertEquals(973_000L, bankBal + cashBal)
+        assertEquals(27_000L, spending)
+    }
+
+    @Test
+    fun creditCardPurchaseAndPaymentCountsExpenseOnce() {
+        val all = mutableListOf<PostingLine>()
+        all += PostingEngine.forOpeningBalance("bank", BookClass.ASSET, 500_000L, system)
+        all += PostingEngine.forOutflow("card", 120_000L, feePaisa = 0L, categoryId = "cat_shop", system = system)
+        all += PostingEngine.forTransfer("bank", "card", 120_000L, feePaisa = 0L, system = system)
+
+        assertEquals(0L, all.sumOf { it.signedPaisa })
+        assertEquals(380_000L, all.filter { it.ledgerAccountId == "bank" }.sumOf { it.signedPaisa })
+        assertEquals(0L, all.filter { it.ledgerAccountId == "card" }.sumOf { it.signedPaisa })
+        assertEquals(120_000L, all.filter { it.ledgerAccountId == system.expenseLedgerId }.sumOf { it.signedPaisa })
+    }
+
+    @Test
+    fun iouGivenAndPartialSettlementPreservesNetWorthAndZeroSpending() {
+        val all = mutableListOf<PostingLine>()
+        all += PostingEngine.forOpeningBalance("jazzcash", BookClass.ASSET, 500_000L, system)
+        all += PostingEngine.forIouGiven("jazzcash", "person_ali_rec", 150_000L, feePaisa = 0L, system = system)
+        all += PostingEngine.forIouSettlement("cash", "person_ali_rec", 100_000L, receivingRepayment = true, system = system)
+
+        assertEquals(0L, all.sumOf { it.signedPaisa })
+        assertEquals(350_000L, all.filter { it.ledgerAccountId == "jazzcash" }.sumOf { it.signedPaisa })
+        assertEquals(100_000L, all.filter { it.ledgerAccountId == "cash" }.sumOf { it.signedPaisa })
+        assertEquals(50_000L, all.filter { it.ledgerAccountId == "person_ali_rec" }.sumOf { it.signedPaisa })
+        assertEquals(0L, all.filter { it.ledgerAccountId == system.expenseLedgerId }.sumOf { it.signedPaisa })
+        assertEquals(0L, all.filter { it.ledgerAccountId == system.incomeLedgerId }.sumOf { it.signedPaisa })
+    }
+
+    @Test
+    fun withheldFeeInflowPostsNetDestinationAndGrossIncome() {
+        val lines = PostingEngine.forInflow(
+            destAccountLedgerId = "bank",
+            amountPaisa = 100_000L,
+            feePaisa = 2_500L,
+            feeTreatment = FeeTreatment.WITHHELD_FROM_DESTINATION,
+            categoryId = "cat_freelance",
+            system = system,
+        )
+        assertEquals(0L, lines.sumOf { it.signedPaisa })
+        assertEquals(97_500L, lines.first { it.ledgerAccountId == "bank" }.signedPaisa)
+        assertEquals(2_500L, lines.first { it.ledgerAccountId == system.feesExpenseLedgerId }.signedPaisa)
+        assertEquals(-100_000L, lines.first { it.ledgerAccountId == system.incomeLedgerId }.signedPaisa)
+    }
+
+    @Test
+    fun transferToSameAccountAndZeroAmountsRejected() {
+        assertThrows(IllegalArgumentException::class.java) {
+            PostingEngine.forTransfer("bank", "bank", 10_000L, system = system)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            PostingEngine.forOutflow("cash", 0L, categoryId = null, system = system)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            PostingEngine.forOutflow("cash", -500L, categoryId = null, system = system)
+        }
+    }
+}

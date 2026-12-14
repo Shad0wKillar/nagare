@@ -1,0 +1,93 @@
+package pk.nagare.core.database
+
+import android.content.Context
+import androidx.room.Database
+import androidx.room.Room
+import androidx.room.RoomDatabase
+import androidx.sqlite.db.SupportSQLiteDatabase
+import pk.nagare.core.database.dao.AccountDao
+import pk.nagare.core.database.dao.CaptureDao
+import pk.nagare.core.database.dao.CategoryDao
+import pk.nagare.core.database.dao.LedgerAccountDao
+import pk.nagare.core.database.dao.PersonDao
+import pk.nagare.core.database.dao.SyncOutboxDao
+import pk.nagare.core.database.dao.TransactionDao
+import pk.nagare.core.database.dao.VoiceJobDao
+import pk.nagare.core.database.entity.AccountBalanceObservationEntity
+import pk.nagare.core.database.entity.AccountEntity
+import pk.nagare.core.database.entity.CapturedEventTransactionLinkEntity
+import pk.nagare.core.database.entity.CategoryEntity
+import pk.nagare.core.database.entity.IouAllocationEntity
+import pk.nagare.core.database.entity.LedgerAccountEntity
+import pk.nagare.core.database.entity.PendingVoiceJobEntity
+import pk.nagare.core.database.entity.PersonEntity
+import pk.nagare.core.database.entity.PostingEntity
+import pk.nagare.core.database.entity.RawCapturedEventEntity
+import pk.nagare.core.database.entity.SmsRuleEntity
+import pk.nagare.core.database.entity.SyncOutboxEntity
+import pk.nagare.core.database.entity.TransactionEntity
+import pk.nagare.core.database.entity.TransactionRevisionEntity
+
+@Database(
+    entities = [
+        LedgerAccountEntity::class,
+        AccountEntity::class,
+        AccountBalanceObservationEntity::class,
+        CategoryEntity::class,
+        PersonEntity::class,
+        TransactionEntity::class,
+        PostingEntity::class,
+        IouAllocationEntity::class,
+        TransactionRevisionEntity::class,
+        SmsRuleEntity::class,
+        RawCapturedEventEntity::class,
+        CapturedEventTransactionLinkEntity::class,
+        SyncOutboxEntity::class,
+        PendingVoiceJobEntity::class,
+    ],
+    version = DatabaseModuleInfo.DB_VERSION,
+    exportSchema = true,
+)
+abstract class NagareDatabase : RoomDatabase() {
+    abstract fun ledgerAccountDao(): LedgerAccountDao
+    abstract fun accountDao(): AccountDao
+    abstract fun categoryDao(): CategoryDao
+    abstract fun personDao(): PersonDao
+    abstract fun transactionDao(): TransactionDao
+    abstract fun captureDao(): CaptureDao
+    abstract fun syncOutboxDao(): SyncOutboxDao
+    abstract fun voiceJobDao(): VoiceJobDao
+
+    companion object {
+        private val TriggerCallback = object : Callback() {
+            override fun onCreate(db: SupportSQLiteDatabase) {
+                super.onCreate(db)
+                NagareSqlTriggers.install(db)
+            }
+
+            override fun onOpen(db: SupportSQLiteDatabase) {
+                super.onOpen(db)
+                // Re-ensure triggers exist (idempotent IF NOT EXISTS)
+                NagareSqlTriggers.install(db)
+            }
+        }
+
+        fun create(context: Context): NagareDatabase =
+            Room.databaseBuilder(
+                context.applicationContext,
+                NagareDatabase::class.java,
+                DatabaseModuleInfo.DB_NAME,
+            )
+                .addCallback(TriggerCallback)
+                .build()
+
+        fun createInMemory(context: Context): NagareDatabase =
+            Room.inMemoryDatabaseBuilder(
+                context.applicationContext,
+                NagareDatabase::class.java,
+            )
+                .addCallback(TriggerCallback)
+                .allowMainThreadQueries()
+                .build()
+    }
+}
