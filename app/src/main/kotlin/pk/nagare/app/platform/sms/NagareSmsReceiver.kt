@@ -9,11 +9,13 @@ import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import pk.nagare.app.app.NagareApplication
+import pk.nagare.app.platform.NagareWorkNames
 import pk.nagare.core.model.CaptureSource
 import pk.nagare.core.sms.RawSmsInput
 
@@ -76,21 +78,21 @@ class CaptureProcessingWorker(
 
     override suspend fun doWork(): Result {
         val app = applicationContext as? NagareApplication ?: return Result.failure()
-        return runCatching {
+        return try {
             app.appContainer.captureIngestionService.processPendingQueue()
             Result.success()
-        }.getOrElse {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
             if (runAttemptCount < 3) Result.retry() else Result.failure()
         }
     }
 
     companion object {
-        private const val UNIQUE_WORK_NAME = "nagare_capture_process"
-
         fun enqueue(context: Context) {
             val request = OneTimeWorkRequestBuilder<CaptureProcessingWorker>().build()
             WorkManager.getInstance(context).enqueueUniqueWork(
-                UNIQUE_WORK_NAME,
+                NagareWorkNames.CAPTURE_PROCESS,
                 ExistingWorkPolicy.APPEND_OR_REPLACE,
                 request,
             )

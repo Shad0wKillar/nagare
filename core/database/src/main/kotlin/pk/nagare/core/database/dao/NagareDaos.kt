@@ -918,28 +918,28 @@ interface VoiceJobDao {
 
 @Dao
 interface BackupDao {
-    @Query("SELECT * FROM ledger_accounts")
+    @Query("SELECT * FROM ledger_accounts ORDER BY id ASC")
     suspend fun getAllLedgerAccounts(): List<LedgerAccountEntity>
 
-    @Query("SELECT * FROM accounts")
+    @Query("SELECT * FROM accounts ORDER BY id ASC")
     suspend fun getAllAccounts(): List<AccountEntity>
 
-    @Query("SELECT * FROM categories")
+    @Query("SELECT * FROM categories ORDER BY id ASC")
     suspend fun getAllCategories(): List<CategoryEntity>
 
-    @Query("SELECT * FROM people")
+    @Query("SELECT * FROM people ORDER BY id ASC")
     suspend fun getAllPeople(): List<PersonEntity>
 
-    @Query("SELECT * FROM transactions")
+    @Query("SELECT * FROM transactions ORDER BY id ASC")
     suspend fun getAllTransactions(): List<TransactionEntity>
 
-    @Query("SELECT * FROM postings")
+    @Query("SELECT * FROM postings ORDER BY transactionId ASC, lineOrdinal ASC")
     suspend fun getAllPostings(): List<PostingEntity>
 
-    @Query("SELECT * FROM iou_allocations")
+    @Query("SELECT * FROM iou_allocations ORDER BY settlementTransactionId ASC, originTransactionId ASC")
     suspend fun getAllIouAllocations(): List<IouAllocationEntity>
 
-    @Query("SELECT * FROM sms_rules")
+    @Query("SELECT * FROM sms_rules ORDER BY id ASC")
     suspend fun getAllSmsRules(): List<SmsRuleEntity>
 
     @Query("UPDATE transactions SET ledgerState = 'DRAFT'")

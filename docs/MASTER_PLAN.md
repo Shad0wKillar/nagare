@@ -1,5 +1,7 @@
 # Nagare — Master Engineering & Product Plan
 
+> **[SUPERSEDED — Archived Phase 1 Compose Plan]** The UI was rebuilt in Pure Java + Native Android Views in commit `a75186c` (`7de0add`), removing all Jetpack Compose code and dependencies. See `gitignored/plans/CURRENT_PLAN.md` (local) for the active Phase 2 roadmap and `gitignored/GUIDELINES.md` for mandatory engineering & 3-agent verification rules.
+
 > **App Name:** Nagare (*流れ* — "flow")  
 > **Repository:** `/home/shad0wkillar/dev/personal/nagare`  
 > **Application ID:** `pk.nagare.app`  

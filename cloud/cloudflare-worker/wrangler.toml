@@ -1,0 +1,28 @@
+name = "nagare-sync-worker"
+main = "src/index.ts"
+compatibility_date = "2026-12-01"
+workers_dev = true
+preview_urls = false
+
+# Strictly disable paid / metered observability & logging add-ons
+[observability]
+enabled = false
+
+# Free cron trigger (up to 5 free per account) to sweep stale PENDING / DELETING objects
+[triggers]
+crons = ["0 */6 * * *"]
+
+# Private Standard R2 bucket for client-side AES-256-GCM encrypted backup snapshots.
+# Never enable r2.dev public access, custom public domains, or Infrequent Access rules.
+[[r2_buckets]]
+binding = "BACKUPS_BUCKET"
+bucket_name = "nagare-backups-prod"
+preview_bucket_name = "nagare-backups-local-preview"
+
+# Serverless D1 SQLite database for backup metadata, devices, and hard 5% free-tier quota counters.
+# database_id is populated when `wrangler d1 create nagare-sync-db` runs (non-secret identifier).
+[[d1_databases]]
+binding = "DB"
+database_name = "nagare-sync-db"
+database_id = "584bceae-3325-4a88-bdcd-232c1627d82a"
+migrations_dir = "migrations"

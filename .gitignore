@@ -1,5 +1,6 @@
 # Gradle & Android
 .gradle/
+.kotlin/
 build/
 **/build/
 local.properties
@@ -14,6 +15,31 @@ local.properties
 *.keystore
 keystore.properties
 google-services.json
+.env
+.env*
+!.env.example
+.dev.vars
+.dev.vars*
+!.dev.vars.example
+wrangler.local.toml
+wrangler.local.jsonc
+*.pem
+*.key
+
+# Node / Cloudflare Worker (isolated project-local env)
+node_modules/
+**/node_modules/
+.wrangler/
+**/.wrangler/
+cloud/**/dist/
+npm-debug.log*
+*.tsbuildinfo
+
+# Python virtual environments (if used for scripts/tools)
+.venv/
+venv/
+__pycache__/
+*.py[cod]
 
 # IDE
 .idea/
@@ -26,6 +52,11 @@ google-services.json
 *.db
 *.db-shm
 *.db-wal
+*.db-journal
+*.sqlite*
 *.nagare
 captures/
 tmp/
+
+# Local planning, guidelines & scratch notes
+gitignored/

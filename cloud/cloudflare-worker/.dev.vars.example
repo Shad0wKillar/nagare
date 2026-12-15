@@ -1,0 +1,8 @@
+# Local development secrets template ONLY.
+# Copy to `.dev.vars` (gitignored!) for `npm run dev` local testing.
+# In production, NEVER put real tokens in files — use `npx wrangler secret put SYNC_API_TOKEN_SHA256`.
+#
+# Generate a strong random token + its SHA-256 hex digest locally:
+#   TOKEN=$(openssl rand -hex 32)
+#   printf '%s' "$TOKEN" | sha256sum
+SYNC_API_TOKEN_SHA256="replace-with-64-char-lowercase-sha256-hex-of-local-dev-token"

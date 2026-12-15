@@ -14,6 +14,24 @@
 -keepclassmembers class pk.nagare.app.platform.capture.** {
     *** Companion;
 }
+-keepclasseswithmembers class pk.nagare.app.platform.capture.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}
+-keep,includedescriptorclasses class pk.nagare.app.data.**$$serializer { *; }
+-keepclassmembers class pk.nagare.app.data.** {
+    *** Companion;
+}
+-keepclasseswithmembers class pk.nagare.app.data.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}
+
+-keep,includedescriptorclasses class pk.nagare.app.platform.cloud.**$$serializer { *; }
+-keepclassmembers class pk.nagare.app.platform.cloud.** {
+    *** Companion;
+}
+-keepclasseswithmembers class pk.nagare.app.platform.cloud.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}
 -keep,includedescriptorclasses class pk.nagare.core.database.**$$serializer { *; }
 -keepclassmembers class pk.nagare.core.database.** {
     *** Companion;
@@ -29,5 +47,6 @@
 # Keep Room database & WorkManager workers
 -keep class * extends androidx.room.RoomDatabase
 -keep class pk.nagare.app.platform.sms.CaptureProcessingWorker { *; }
+-keep class pk.nagare.app.platform.cloud.CloudBackupWorker { *; }
 -keep class pk.nagare.app.platform.sms.NagareSmsReceiver { *; }
 -keep class pk.nagare.app.platform.notification.NagareNotificationListenerService { *; }

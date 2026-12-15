@@ -195,13 +195,13 @@
                     </LinearLayout>
                 </com.google.android.material.card.MaterialCardView>
 
-                <!-- Phase 2 Seams -->
+                <!-- Cloud Backup (Cloudflare Zero-Knowledge) -->
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="18dp"
                     android:letterSpacing="0.08"
-                    android:text="EXTENSIBLE MODULES (PHASE 2)"
+                    android:text="CLOUD BACKUP (CLOUDFLARE · FREE TIER)"
                     android:textColor="@color/nagare_text_secondary"
                     android:textSize="12sp"
                     android:textStyle="bold" />
@@ -216,33 +216,228 @@
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:gravity="center_vertical"
-                        android:orientation="horizontal"
+                        android:orientation="vertical"
                         android:padding="16dp">
 
                         <LinearLayout
-                            android:layout_width="0dp"
+                            android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:layout_weight="1"
-                            android:orientation="vertical">
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal">
 
-                            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Cloud Sync (Cloudflare / VPS)" android:textColor="@color/nagare_text_primary" android:textSize="15sp" />
-                            <TextView android:id="@+id/tvOutboxSubtitle" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="2dp" android:text="Local-only · 0 queued mutations ready for sync" android:textColor="@color/nagare_text_secondary" android:textSize="12sp" />
+                            <TextView
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:text="Encrypted Cloud Backup"
+                                android:textColor="@color/nagare_text_primary"
+                                android:textSize="15sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:id="@+id/tvCloudStatusBadge"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:background="@drawable/bg_pill"
+                                android:backgroundTint="@color/nagare_transfer_container"
+                                android:paddingHorizontal="10dp"
+                                android:paddingVertical="4dp"
+                                android:text="Not Set Up"
+                                android:textColor="@color/nagare_transfer"
+                                android:textSize="12sp"
+                                android:textStyle="bold" />
                         </LinearLayout>
 
                         <TextView
-                            android:layout_width="wrap_content"
+                            android:id="@+id/tvCloudStatusSubtitle"
+                            android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:background="@drawable/bg_pill"
-                            android:backgroundTint="@color/nagare_transfer_container"
-                            android:paddingHorizontal="10dp"
-                            android:paddingVertical="4dp"
-                            android:text="Soon"
-                            android:textColor="@color/nagare_transfer"
+                            android:layout_marginTop="4dp"
+                            android:text="Zero-knowledge AES-256-GCM encryption on device before upload to your private Cloudflare R2 vault."
+                            android:textColor="@color/nagare_text_secondary"
+                            android:textSize="12sp" />
+
+                        <TextView
+                            android:id="@+id/tvCloudQuotaStrip"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:fontFeatureSettings="tnum"
+                            android:textColor="@color/nagare_inflow"
                             android:textSize="12sp"
-                            android:textStyle="bold" />
+                            android:visibility="gone" />
+
+                        <TextView
+                            android:id="@+id/tvCloudError"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:textColor="@color/nagare_outflow"
+                            android:textSize="12sp"
+                            android:visibility="gone" />
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="12dp"
+                            android:orientation="horizontal">
+
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/btnCloudEndpoint"
+                                style="@style/Widget.Material3.Button.OutlinedButton"
+                                android:layout_width="0dp"
+                                android:layout_height="48dp"
+                                android:layout_marginEnd="6dp"
+                                android:layout_weight="1"
+                                android:maxLines="1"
+                                android:paddingHorizontal="8dp"
+                                android:text="Connect Cloud"
+                                android:textColor="@color/nagare_primary"
+                                app:cornerRadius="12dp"
+                                app:strokeColor="@color/nagare_border" />
+
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/btnCloudPassphrase"
+                                style="@style/Widget.Material3.Button.OutlinedButton"
+                                android:layout_width="0dp"
+                                android:layout_height="48dp"
+                                android:layout_marginStart="6dp"
+                                android:layout_weight="1"
+                                android:maxLines="1"
+                                android:paddingHorizontal="8dp"
+                                android:text="Passphrase"
+                                android:textColor="@color/nagare_primary"
+                                app:cornerRadius="12dp"
+                                app:strokeColor="@color/nagare_border" />
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp"
+                            android:orientation="horizontal">
+
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/btnCloudBackupNow"
+                                style="@style/Widget.Material3.Button"
+                                android:layout_width="0dp"
+                                android:layout_height="48dp"
+                                android:layout_marginEnd="6dp"
+                                android:layout_weight="1"
+                                android:maxLines="1"
+                                android:paddingHorizontal="8dp"
+                                android:text="Back Up Now"
+                                android:textColor="@color/nagare_on_primary"
+                                app:backgroundTint="@color/nagare_primary"
+                                app:cornerRadius="12dp" />
+
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/btnCloudRestore"
+                                style="@style/Widget.Material3.Button.OutlinedButton"
+                                android:layout_width="0dp"
+                                android:layout_height="48dp"
+                                android:layout_marginStart="6dp"
+                                android:layout_weight="1"
+                                android:maxLines="1"
+                                android:paddingHorizontal="8dp"
+                                android:text="Cloud Restore"
+                                android:textColor="@color/nagare_primary"
+                                app:cornerRadius="12dp"
+                                app:strokeColor="@color/nagare_border" />
+                        </LinearLayout>
+
+                        <com.google.android.material.materialswitch.MaterialSwitch
+                            android:id="@+id/switchCloudAutoBackup"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="10dp"
+                            android:minHeight="48dp"
+                            android:text="Auto-backup (daily &amp; after edits)"
+                            android:textColor="@color/nagare_text_primary"
+                            android:textSize="14sp"
+                            app:thumbTint="@color/nagare_switch_thumb"
+                            app:trackTint="@color/nagare_switch_track" />
+
+                        <com.google.android.material.materialswitch.MaterialSwitch
+                            android:id="@+id/switchCloudWifiOnly"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="2dp"
+                            android:minHeight="48dp"
+                            android:text="Wi-Fi / unmetered networks only"
+                            android:textColor="@color/nagare_text_primary"
+                            android:textSize="14sp"
+                            app:thumbTint="@color/nagare_switch_thumb"
+                            app:trackTint="@color/nagare_switch_track" />
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="4dp"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal">
+
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/btnCloudUsage"
+                                style="@style/Widget.Material3.Button.TextButton"
+                                android:layout_width="wrap_content"
+                                android:layout_height="44dp"
+                                android:minWidth="0dp"
+                                android:paddingHorizontal="6dp"
+                                android:text="Usage"
+                                android:textColor="@color/nagare_primary"
+                                android:textSize="13sp" />
+
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/btnCloudRecoveryKey"
+                                style="@style/Widget.Material3.Button.TextButton"
+                                android:layout_width="wrap_content"
+                                android:layout_height="44dp"
+                                android:minWidth="0dp"
+                                android:paddingHorizontal="6dp"
+                                android:text="Recovery Key"
+                                android:textColor="@color/nagare_primary"
+                                android:textSize="13sp"
+                                android:visibility="gone" />
+
+                            <View
+                                android:layout_width="0dp"
+                                android:layout_height="1dp"
+                                android:layout_weight="1" />
+
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/btnCloudDisconnect"
+                                style="@style/Widget.Material3.Button.TextButton"
+                                android:layout_width="wrap_content"
+                                android:layout_height="44dp"
+                                android:minWidth="0dp"
+                                android:paddingHorizontal="6dp"
+                                android:text="Disconnect"
+                                android:textColor="@color/nagare_outflow"
+                                android:textSize="13sp" />
+                        </LinearLayout>
+
+                        <TextView
+                            android:id="@+id/tvOutboxSubtitle"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="4dp"
+                            android:text="Sync outbox: 0 queued mutations (Phase 2B multi-device seam)"
+                            android:textColor="@color/nagare_text_muted"
+                            android:textSize="11sp" />
                     </LinearLayout>
                 </com.google.android.material.card.MaterialCardView>
+
+                <!-- Phase 2 Future Seams -->
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="18dp"
+                    android:letterSpacing="0.08"
+                    android:text="ROADMAP MODULES"
+                    android:textColor="@color/nagare_text_secondary"
+                    android:textSize="12sp"
+                    android:textStyle="bold" />
 
                 <com.google.android.material.card.MaterialCardView
                     android:id="@+id/cardVoiceFuture"

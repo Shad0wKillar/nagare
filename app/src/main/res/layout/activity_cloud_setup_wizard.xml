@@ -1,0 +1,465 @@
+<?xml version="1.0" encoding="utf-8"?>
+<androidx.coordinatorlayout.widget.CoordinatorLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/wizardRoot"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/nagare_bg">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:orientation="vertical">
+
+        <com.google.android.material.appbar.MaterialToolbar
+            android:id="@+id/toolbarWizard"
+            android:layout_width="match_parent"
+            android:layout_height="?attr/actionBarSize"
+            android:background="@color/nagare_bg"
+            app:navigationIcon="@drawable/ic_arrow_back"
+            app:navigationIconTint="@color/nagare_text_primary"
+            app:title="Connect Your Cloudflare"
+            app:titleTextColor="@color/nagare_text_primary" />
+
+        <androidx.core.widget.NestedScrollView
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:clipToPadding="false"
+            android:paddingHorizontal="16dp"
+            android:paddingBottom="28dp">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:paddingTop="6dp">
+
+                <!-- Step 1: Choose Mode -->
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:letterSpacing="0.08"
+                    android:text="STEP 1 · CHOOSE CLOUDFLARE MODE"
+                    android:textColor="@color/nagare_text_secondary"
+                    android:textSize="12sp"
+                    android:textStyle="bold" />
+
+                <com.google.android.material.card.MaterialCardView
+                    style="@style/Widget.Nagare.Card"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"
+                        android:padding="16dp">
+
+                        <com.google.android.material.button.MaterialButtonToggleGroup
+                            android:id="@+id/toggleCloudMode"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            app:selectionRequired="true"
+                            app:singleSelection="true">
+
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/btnModeDirectR2"
+                                style="@style/Widget.Nagare.ToggleButton"
+                                android:layout_width="0dp"
+                                android:layout_height="44dp"
+                                android:layout_weight="1"
+                                android:text="Direct R2 (Easy)" />
+
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/btnModeWorker"
+                                style="@style/Widget.Nagare.ToggleButton"
+                                android:layout_width="0dp"
+                                android:layout_height="44dp"
+                                android:layout_weight="1"
+                                android:text="Sync Worker" />
+                        </com.google.android.material.button.MaterialButtonToggleGroup>
+
+                        <TextView
+                            android:id="@+id/tvModeDisclosure"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="12dp"
+                            android:lineSpacingExtra="2dp"
+                            android:textColor="@color/nagare_text_secondary"
+                            android:textSize="12sp" />
+                    </LinearLayout>
+                </com.google.android.material.card.MaterialCardView>
+
+                <!-- Direct BYO Cloudflare R2 Panel -->
+                <LinearLayout
+                    android:id="@+id/layoutDirectR2"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="16dp"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:letterSpacing="0.08"
+                        android:text="STEP 2 · CREATE BUCKET &amp; SCOPED TOKEN"
+                        android:textColor="@color/nagare_text_secondary"
+                        android:textSize="12sp"
+                        android:textStyle="bold" />
+
+                    <com.google.android.material.card.MaterialCardView
+                        style="@style/Widget.Nagare.Card"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp">
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="vertical"
+                            android:padding="16dp">
+
+                            <TextView
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:lineSpacingExtra="3dp"
+                                android:text="1. Create a private R2 bucket (keep Standard storage class; do NOT enable r2.dev public access or Infrequent Access rules).\n2. Open Manage R2 API Tokens → Create API Token → select Object Read &amp; Write → scope to that single bucket only.\n3. Paste your S3 Endpoint URL (or 32-char Account ID), Bucket Name, Access Key ID, and Secret Access Key below."
+                                android:textColor="@color/nagare_text_primary"
+                                android:textSize="12.5sp" />
+
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/btnOpenCloudflareR2"
+                                style="@style/Widget.Material3.Button.OutlinedButton"
+                                android:layout_width="match_parent"
+                                android:layout_height="44dp"
+                                android:layout_marginTop="12dp"
+                                android:text="Open Cloudflare R2 Dashboard"
+                                android:textColor="@color/nagare_primary"
+                                app:cornerRadius="12dp"
+                                app:strokeColor="@color/nagare_border" />
+                        </LinearLayout>
+                    </com.google.android.material.card.MaterialCardView>
+
+                    <com.google.android.material.card.MaterialCardView
+                        style="@style/Widget.Nagare.Card"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp">
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="vertical"
+                            android:padding="16dp">
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="S3 Endpoint URL or Account ID"
+                                android:textColor="@color/nagare_text_secondary"
+                                android:textSize="12sp"
+                                android:textStyle="bold" />
+
+                            <EditText
+                                android:id="@+id/etR2Endpoint"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="4dp"
+                                android:hint="https://&lt;account-id&gt;.r2.cloudflarestorage.com"
+                                android:inputType="textUri|textNoSuggestions"
+                                android:singleLine="true"
+                                android:textColor="@color/nagare_text_primary"
+                                android:textColorHint="@color/nagare_text_muted"
+                                android:textSize="14sp" />
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="10dp"
+                                android:text="R2 Bucket Name"
+                                android:textColor="@color/nagare_text_secondary"
+                                android:textSize="12sp"
+                                android:textStyle="bold" />
+
+                            <EditText
+                                android:id="@+id/etR2Bucket"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="4dp"
+                                android:hint="e.g. nagare-backups"
+                                android:inputType="textVisiblePassword|textNoSuggestions"
+                                android:singleLine="true"
+                                android:textColor="@color/nagare_text_primary"
+                                android:textColorHint="@color/nagare_text_muted"
+                                android:textSize="14sp" />
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="10dp"
+                                android:text="Access Key ID (Keystore-encrypted on phone)"
+                                android:textColor="@color/nagare_text_secondary"
+                                android:textSize="12sp"
+                                android:textStyle="bold" />
+
+                            <EditText
+                                android:id="@+id/etR2AccessKeyId"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="4dp"
+                                android:hint="Paste R2 Access Key ID"
+                                android:saveEnabled="false"
+                                android:singleLine="true"
+                                android:textColor="@color/nagare_text_primary"
+                                android:textColorHint="@color/nagare_text_muted"
+                                android:textSize="14sp" />
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="10dp"
+                                android:text="Secret Access Key (Keystore-encrypted on phone)"
+                                android:textColor="@color/nagare_text_secondary"
+                                android:textSize="12sp"
+                                android:textStyle="bold" />
+
+                            <EditText
+                                android:id="@+id/etR2SecretAccessKey"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="4dp"
+                                android:hint="Paste R2 Secret Access Key"
+                                android:saveEnabled="false"
+                                android:singleLine="true"
+                                android:textColor="@color/nagare_text_primary"
+                                android:textColorHint="@color/nagare_text_muted"
+                                android:textSize="14sp" />
+
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/btnVerifyConnectR2"
+                                style="@style/Widget.Material3.Button"
+                                android:layout_width="match_parent"
+                                android:layout_height="48dp"
+                                android:layout_marginTop="14dp"
+                                android:text="Verify &amp; Connect R2 Vault"
+                                android:textColor="@color/nagare_on_primary"
+                                app:backgroundTint="@color/nagare_primary"
+                                app:cornerRadius="12dp" />
+                        </LinearLayout>
+                    </com.google.android.material.card.MaterialCardView>
+                </LinearLayout>
+
+                <!-- Self-Hosted Worker Panel -->
+                <LinearLayout
+                    android:id="@+id/layoutWorker"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="16dp"
+                    android:orientation="vertical"
+                    android:visibility="gone">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:letterSpacing="0.08"
+                        android:text="STEP 2 · SELF-HOSTED SYNC WORKER"
+                        android:textColor="@color/nagare_text_secondary"
+                        android:textSize="12sp"
+                        android:textStyle="bold" />
+
+                    <com.google.android.material.card.MaterialCardView
+                        style="@style/Widget.Nagare.Card"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp">
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="vertical"
+                            android:padding="16dp">
+
+                            <TextView
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:text="Enter the HTTPS URL and runtime Sync API Token for your deployed Nagare Sync Worker (verified before saving)."
+                                android:textColor="@color/nagare_text_secondary"
+                                android:textSize="12sp" />
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="10dp"
+                                android:text="Worker HTTPS URL"
+                                android:textColor="@color/nagare_text_secondary"
+                                android:textSize="12sp"
+                                android:textStyle="bold" />
+
+                            <EditText
+                                android:id="@+id/etWorkerUrl"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="4dp"
+                                android:hint="https://your-worker.workers.dev"
+                                android:inputType="textUri|textNoSuggestions"
+                                android:singleLine="true"
+                                android:textColor="@color/nagare_text_primary"
+                                android:textColorHint="@color/nagare_text_muted"
+                                android:textSize="14sp" />
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="10dp"
+                                android:text="Sync API Token (64-char hex)"
+                                android:textColor="@color/nagare_text_secondary"
+                                android:textSize="12sp"
+                                android:textStyle="bold" />
+
+                            <EditText
+                                android:id="@+id/etWorkerToken"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="4dp"
+                                android:hint="Paste runtime Sync API Token"
+                                android:saveEnabled="false"
+                                android:singleLine="true"
+                                android:textColor="@color/nagare_text_primary"
+                                android:textColorHint="@color/nagare_text_muted"
+                                android:textSize="14sp" />
+
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/btnVerifyConnectWorker"
+                                style="@style/Widget.Material3.Button"
+                                android:layout_width="match_parent"
+                                android:layout_height="48dp"
+                                android:layout_marginTop="14dp"
+                                android:text="Verify &amp; Connect Worker"
+                                android:textColor="@color/nagare_on_primary"
+                                app:backgroundTint="@color/nagare_primary"
+                                app:cornerRadius="12dp" />
+                        </LinearLayout>
+                    </com.google.android.material.card.MaterialCardView>
+                </LinearLayout>
+
+                <!-- Live Verification Feedback -->
+                <TextView
+                    android:id="@+id/tvWizardStatus"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:background="@drawable/bg_pill"
+                    android:backgroundTint="@color/nagare_inflow_container"
+                    android:paddingHorizontal="12dp"
+                    android:paddingVertical="10dp"
+                    android:textColor="@color/nagare_inflow"
+                    android:textSize="12.5sp"
+                    android:visibility="gone" />
+
+                <TextView
+                    android:id="@+id/tvWizardWarning"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:background="@drawable/bg_pill"
+                    android:backgroundTint="@color/nagare_attention_container"
+                    android:paddingHorizontal="12dp"
+                    android:paddingVertical="10dp"
+                    android:textColor="@color/nagare_attention"
+                    android:textSize="12sp"
+                    android:visibility="gone" />
+
+                <!-- Step 3: Zero-Knowledge Encryption Passphrase -->
+                <TextView
+                    android:id="@+id/tvStep3Header"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="18dp"
+                    android:letterSpacing="0.08"
+                    android:text="STEP 3 · ENCRYPTION PASSPHRASE"
+                    android:textColor="@color/nagare_text_secondary"
+                    android:textSize="12sp"
+                    android:textStyle="bold" />
+
+                <com.google.android.material.card.MaterialCardView
+                    android:id="@+id/cardPassphraseStep"
+                    style="@style/Widget.Nagare.Card"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"
+                        android:padding="16dp">
+
+                        <TextView
+                            android:id="@+id/tvPassphraseStepSummary"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:text="Zero-knowledge encryption: your passphrase never leaves this device. Save the generated 52-char Recovery Key offline so you can always restore on a new phone."
+                            android:textColor="@color/nagare_text_secondary"
+                            android:textSize="12sp" />
+
+                        <LinearLayout
+                            android:id="@+id/layoutPassphraseInputs"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="10dp"
+                            android:orientation="vertical">
+
+                            <EditText
+                                android:id="@+id/etWizardPass"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:hint="Sync Passphrase (min 8 chars)"
+                                android:saveEnabled="false"
+                                android:singleLine="true"
+                                android:textColor="@color/nagare_text_primary"
+                                android:textColorHint="@color/nagare_text_muted"
+                                android:textSize="14sp" />
+
+                            <EditText
+                                android:id="@+id/etWizardPassConfirm"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="6dp"
+                                android:hint="Confirm Sync Passphrase"
+                                android:saveEnabled="false"
+                                android:singleLine="true"
+                                android:textColor="@color/nagare_text_primary"
+                                android:textColorHint="@color/nagare_text_muted"
+                                android:textSize="14sp" />
+
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/btnSaveWizardPassphrase"
+                                style="@style/Widget.Material3.Button.OutlinedButton"
+                                android:layout_width="match_parent"
+                                android:layout_height="48dp"
+                                android:layout_marginTop="12dp"
+                                android:text="Derive &amp; Save Encryption Key"
+                                android:textColor="@color/nagare_primary"
+                                app:cornerRadius="12dp"
+                                app:strokeColor="@color/nagare_border" />
+                        </LinearLayout>
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnWizardDone"
+                            style="@style/Widget.Material3.Button"
+                            android:layout_width="match_parent"
+                            android:layout_height="48dp"
+                            android:layout_marginTop="12dp"
+                            android:text="Done — Return to Settings"
+                            android:textColor="@color/nagare_on_primary"
+                            android:visibility="gone"
+                            app:backgroundTint="@color/nagare_inflow"
+                            app:cornerRadius="12dp" />
+                    </LinearLayout>
+                </com.google.android.material.card.MaterialCardView>
+            </LinearLayout>
+        </androidx.core.widget.NestedScrollView>
+    </LinearLayout>
+</androidx.coordinatorlayout.widget.CoordinatorLayout>

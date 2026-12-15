@@ -6,10 +6,13 @@ import android.os.Handler
 import android.os.Looper
 import androidx.lifecycle.LiveData
 import androidx.lifecycle.asLiveData
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import pk.nagare.app.app.AppContainer
+import pk.nagare.app.data.CloudBackupConfig
 import pk.nagare.app.data.ThemeMode
 import pk.nagare.app.data.UserPreferences
 import pk.nagare.app.feature.ledger.CsvExporter
@@ -17,8 +20,15 @@ import pk.nagare.app.feature.settings.BackupManager
 import pk.nagare.app.feature.settings.BackupPreview
 import pk.nagare.app.feature.settings.NagareBackupSnapshot
 import pk.nagare.app.platform.capture.CaptureOutcome
+import pk.nagare.app.platform.cloud.CloudBackupMetadata
+import pk.nagare.app.platform.cloud.CloudBackupRunOutcome
+import pk.nagare.app.platform.cloud.CloudConnectionProbeResult
+import pk.nagare.app.platform.cloud.CloudHttpResult
+import pk.nagare.app.platform.cloud.CloudRestoreFetchOutcome
+import pk.nagare.app.platform.cloud.CloudUsageResponse
 import pk.nagare.app.platform.sms.BackfillScanSummary
 import pk.nagare.app.platform.sms.SmsInboxBackfillScanner
+import pk.nagare.core.sync.NagareBackupCrypto
 import pk.nagare.core.database.dao.AccountLedgerEntryRow
 import pk.nagare.core.database.dao.AccountWithBalanceRow
 import pk.nagare.core.database.dao.CategoryTotalRow
@@ -76,6 +86,8 @@ class NagareBridge(private val container: AppContainer) {
                 if (onSuccess != null) {
                     mainHandler.post { onSuccess.onResult(res) }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (t: Throwable) {
                 val msg = t.message?.takeIf { it.isNotBlank() } ?: t::class.java.simpleName
                 if (onError != null) {
@@ -89,6 +101,9 @@ class NagareBridge(private val container: AppContainer) {
 
     fun observePreferences(): LiveData<UserPreferences> =
         container.userPreferencesRepository.preferences.asLiveData()
+
+    fun observeCloudBackupConfig(): LiveData<CloudBackupConfig> =
+        container.cloudBackupStore.configFlow.asLiveData()
 
     fun loadInitialPreferences(onSuccess: ResultCallback<UserPreferences>) {
         runAsync({ container.userPreferencesRepository.preferences.first() }, onSuccess, null)
@@ -620,7 +635,217 @@ class NagareBridge(private val container: AppContainer) {
         onSuccess: ResultCallback<Unit>,
         onError: ErrorCallback,
     ) {
-        runAsync({ BackupManager.restoreAtomic(context, db, snapshot) }, onSuccess, onError)
+        runAsync(
+            { BackupManager.restoreAtomic(context, db, snapshot, container.cloudBackupStore) },
+            onSuccess,
+            onError,
+        )
+    }
+
+    // ==================== CLOUD BACKUP (CLOUDFLARE ZERO-KNOWLEDGE) ====================
+
+    fun saveCloudEndpointAndTest(
+        workerUrl: String,
+        syncToken: String,
+        onSuccess: ResultCallback<CloudUsageResponse>,
+        onError: ErrorCallback,
+    ) {
+        runAsync(
+            {
+                when (val res = container.cloudBackupCoordinator.verifyAndSaveWorkerEndpoint(workerUrl, syncToken)) {
+                    is CloudHttpResult.Success -> res.data
+                    is CloudHttpResult.NonRetryableError -> throw IllegalStateException(res.message)
+                    is CloudHttpResult.RetryableError -> throw IllegalStateException(res.message)
+                }
+            },
+            onSuccess,
+            onError,
+        )
+    }
+
+    fun saveDirectR2AndVerify(
+        endpointOrAccountId: String,
+        bucketName: String,
+        accessKeyId: String,
+        secretAccessKey: String,
+        onSuccess: ResultCallback<CloudConnectionProbeResult>,
+        onError: ErrorCallback,
+    ) {
+        runAsync(
+            {
+                when (
+                    val res = container.cloudBackupCoordinator.verifyAndSaveDirectR2(
+                        rawEndpointOrAccountId = endpointOrAccountId,
+                        rawBucketName = bucketName,
+                        rawAccessKeyId = accessKeyId,
+                        rawSecretAccessKey = secretAccessKey,
+                    )
+                ) {
+                    is CloudHttpResult.Success -> res.data
+                    is CloudHttpResult.NonRetryableError -> throw IllegalStateException(res.message)
+                    is CloudHttpResult.RetryableError -> throw IllegalStateException(res.message)
+                }
+            },
+            onSuccess,
+            onError,
+        )
+    }
+
+    fun getCachedRecoveryKey(
+        onSuccess: ResultCallback<String>,
+        onError: ErrorCallback,
+    ) {
+        runAsync(
+            {
+                when (val res = container.cloudBackupStore.unwrapMasterKey()) {
+                    is pk.nagare.app.data.SecretUnwrapResult.Ok -> {
+                        val mk = res.value.masterKey
+                        try {
+                            NagareBackupCrypto.formatRecoveryKey(mk)
+                        } finally {
+                            mk.fill(0)
+                            res.value.wipe()
+                        }
+                    }
+                    is pk.nagare.app.data.SecretUnwrapResult.NotConfigured ->
+                        throw IllegalStateException("Set a Sync Passphrase first")
+                    is pk.nagare.app.data.SecretUnwrapResult.KeyInvalidated ->
+                        throw IllegalStateException(res.reason)
+                    is pk.nagare.app.data.SecretUnwrapResult.TransientError ->
+                        throw IllegalStateException(res.reason)
+                }
+            },
+            onSuccess,
+            onError,
+        )
+    }
+
+    /**
+     * Derives a 256-bit master key via PBKDF2-HMAC-SHA256 (600k iterations off main thread),
+     * stores it Keystore-wrapped in DataStore, and returns the formatted 52-char Base32 Recovery Key.
+     */
+    fun setCloudPassphrase(
+        passphrase: String,
+        onSuccess: ResultCallback<String>,
+        onError: ErrorCallback,
+    ) {
+        runAsync(
+            {
+                val derived = withContext(Dispatchers.Default) {
+                    NagareBackupCrypto.deriveMasterKey(
+                        passphrase = passphrase,
+                        enforceMinLength = true,
+                    )
+                }
+                val mk = derived.masterKey
+                try {
+                    val recoveryKey = NagareBackupCrypto.formatRecoveryKey(mk)
+                    container.cloudBackupStore.saveMasterKey(derived)
+                    recoveryKey
+                } finally {
+                    mk.fill(0)
+                    derived.wipe()
+                }
+            },
+            onSuccess,
+            onError,
+        )
+    }
+
+    fun fetchCloudUsage(
+        onSuccess: ResultCallback<CloudUsageResponse>,
+        onError: ErrorCallback,
+    ) {
+        runAsync(
+            {
+                when (val res = container.cloudBackupCoordinator.testConnectionAndFetchUsage()) {
+                    is CloudHttpResult.Success -> res.data
+                    is CloudHttpResult.NonRetryableError -> throw IllegalStateException(res.message)
+                    is CloudHttpResult.RetryableError -> throw IllegalStateException(res.message)
+                }
+            },
+            onSuccess,
+            onError,
+        )
+    }
+
+    fun setCloudAutoBackup(
+        enabled: Boolean,
+        wifiOnly: Boolean,
+        onSuccess: ResultCallback<Unit>,
+        onError: ErrorCallback,
+    ) {
+        runAsync(
+            {
+                container.cloudBackupCoordinator.saveAndReconcileAutoBackupSettings(enabled, wifiOnly)
+            },
+            onSuccess,
+            onError,
+        )
+    }
+
+    fun backupToCloudNow(
+        forceUpload: Boolean,
+        onSuccess: ResultCallback<CloudBackupRunOutcome>,
+        onError: ErrorCallback,
+    ) {
+        runAsync({ container.cloudBackupCoordinator.backupNow(forceUpload = forceUpload) }, onSuccess, onError)
+    }
+
+    fun listCloudBackups(
+        onSuccess: ResultCallback<List<CloudBackupMetadata>>,
+        onError: ErrorCallback,
+    ) {
+        runAsync(
+            {
+                when (val res = container.cloudBackupCoordinator.listCloudBackups()) {
+                    is CloudHttpResult.Success -> res.data
+                    is CloudHttpResult.NonRetryableError -> throw IllegalStateException(res.message)
+                    is CloudHttpResult.RetryableError -> throw IllegalStateException(res.message)
+                }
+            },
+            onSuccess,
+            onError,
+        )
+    }
+
+    fun downloadAndDecryptCloudBackup(
+        backup: CloudBackupMetadata,
+        explicitPassphrase: String?,
+        explicitRecoveryKey: String?,
+        onSuccess: ResultCallback<CloudRestoreFetchOutcome>,
+        onError: ErrorCallback,
+    ) {
+        runAsync(
+            {
+                container.cloudBackupCoordinator.downloadAndDecryptBackup(
+                    backup = backup,
+                    explicitPassphrase = explicitPassphrase,
+                    explicitRecoveryKey = explicitRecoveryKey,
+                )
+            },
+            onSuccess,
+            onError,
+        )
+    }
+
+    fun restoreCloudBackupPreview(
+        preview: BackupPreview,
+        onSuccess: ResultCallback<Unit>,
+        onError: ErrorCallback,
+    ) {
+        runAsync({ container.cloudBackupCoordinator.restoreFromPreview(preview) }, onSuccess, onError)
+    }
+
+    fun clearCloudConfig(
+        onSuccess: ResultCallback<Unit>,
+        onError: ErrorCallback,
+    ) {
+        runAsync(
+            { container.cloudBackupCoordinator.clearAllCloudConfigAndCancelWork() },
+            onSuccess,
+            onError,
+        )
     }
 
     companion object {

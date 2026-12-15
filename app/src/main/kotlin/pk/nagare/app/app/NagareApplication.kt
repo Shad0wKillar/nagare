@@ -11,9 +11,14 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import pk.nagare.app.bridge.NagareBridge
+import pk.nagare.app.data.CloudBackupStore
 import pk.nagare.app.data.ThemeMode
 import pk.nagare.app.data.UserPreferencesRepository
 import pk.nagare.app.platform.capture.CaptureIngestionService
+import pk.nagare.app.platform.cloud.CloudBackupClient
+import pk.nagare.app.platform.cloud.CloudBackupCoordinator
+import pk.nagare.app.platform.cloud.DirectR2CloudBackend
+import pk.nagare.app.platform.cloud.WorkerCloudBackend
 import pk.nagare.core.database.NagareDatabase
 import pk.nagare.core.database.repository.NagareLedgerRepository
 import pk.nagare.core.sync.LocalOnlySyncGateway
@@ -30,10 +35,22 @@ class AppContainer(context: Context) {
 
     val userPreferencesRepository: UserPreferencesRepository =
         UserPreferencesRepository(appContext)
+    val cloudBackupStore: CloudBackupStore =
+        CloudBackupStore(appContext)
     val database: NagareDatabase = NagareDatabase.create(appContext)
     val ledgerRepository: NagareLedgerRepository = NagareLedgerRepository(database)
     val captureIngestionService: CaptureIngestionService =
         CaptureIngestionService(database, ledgerRepository)
+    val cloudBackupClient: CloudBackupClient = CloudBackupClient()
+    val workerCloudBackend: WorkerCloudBackend = WorkerCloudBackend(cloudBackupClient)
+    val directR2CloudBackend: DirectR2CloudBackend = DirectR2CloudBackend(quotaLedger = cloudBackupStore)
+    val cloudBackupCoordinator: CloudBackupCoordinator = CloudBackupCoordinator(
+        appContext = appContext,
+        db = database,
+        store = cloudBackupStore,
+        workerBackend = workerCloudBackend,
+        directR2Backend = directR2CloudBackend,
+    )
     val syncGateway: SyncGateway = LocalOnlySyncGateway
     val voiceCapturePort: VoiceCapturePort = DisabledVoiceCapturePort
     val bridge: NagareBridge = NagareBridge(this)
@@ -47,6 +64,16 @@ class AppContainer(context: Context) {
             _isSeeded.value = true
             // Sweep any raw SMS/notification events that arrived before process death
             runCatching { captureIngestionService.processPendingQueue() }
+        }
+        // Automatically debounce cloud backup (60m, KEEP policy) whenever new ledger mutations arrive
+        appScope.launch(Dispatchers.IO) {
+            var lastCount = -1
+            database.syncOutboxDao().observePendingCount().collect { count ->
+                if (lastCount >= 0 && count > lastCount) {
+                    runCatching { cloudBackupCoordinator.scheduleDebouncedBackupIfEnabled() }
+                }
+                lastCount = count
+            }
         }
     }
 }

@@ -8,13 +8,17 @@ import android.net.Uri
 import androidx.core.content.FileProvider
 import androidx.room.withTransaction
 import androidx.work.WorkManager
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import pk.nagare.app.data.CloudBackupStore
+import pk.nagare.app.platform.NagareWorkNames
 import pk.nagare.core.database.NagareDatabase
 import pk.nagare.core.database.entity.AccountEntity
 import pk.nagare.core.database.entity.CategoryEntity
@@ -217,41 +221,95 @@ data class BackupPreview(
  * IOU allocations, accounts, categories, people, and custom SMS rules.
  */
 object BackupManager {
-    private const val MAX_BACKUP_BYTES = 25 * 1024 * 1024 // 25 MB hard cap
-    private const val CAPTURE_WORK_NAME = "nagare_capture_process"
-    private val restoreMutex = Mutex()
+    const val MAX_BACKUP_BYTES = 25 * 1024 * 1024 // 25 MB hard cap
+    val backupRestoreMutex = Mutex()
 
-    private val json = Json {
+    private val prettyJson = Json {
         prettyPrint = true
+        encodeDefaults = true
+        ignoreUnknownKeys = true
+    }
+    private val compactJson = Json {
+        prettyPrint = false
         encodeDefaults = true
         ignoreUnknownKeys = true
     }
     private val fileStampFmt = DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss", Locale.US)
         .withZone(ZoneId.of("Asia/Karachi"))
 
+    /**
+     * Captures a consistent, deterministically ordered database snapshot.
+     * Caller MUST already hold [backupRestoreMutex] (use [createSnapshot] for standalone calls).
+     */
+    suspend fun createSnapshotLocked(
+        db: NagareDatabase,
+        exportedAtEpochMs: Long = System.currentTimeMillis(),
+    ): NagareBackupSnapshot = withContext(Dispatchers.IO) {
+        val dao = db.backupDao()
+        db.withTransaction {
+            NagareBackupSnapshot(
+                exportedAtEpochMs = exportedAtEpochMs,
+                ledgerAccounts = dao.getAllLedgerAccounts().map { it.toDto() },
+                accounts = dao.getAllAccounts().map { it.toDto() },
+                categories = dao.getAllCategories().map { it.toDto() },
+                people = dao.getAllPeople().map { it.toDto() },
+                transactions = dao.getAllTransactions().map { it.toDto() },
+                postings = dao.getAllPostings().map { it.toDto() },
+                iouAllocations = dao.getAllIouAllocations().map { it.toDto() },
+                smsRules = dao.getAllSmsRules().map { it.toDto() },
+            )
+        }
+    }
+
+    suspend fun createSnapshot(
+        db: NagareDatabase,
+        exportedAtEpochMs: Long = System.currentTimeMillis(),
+    ): NagareBackupSnapshot = backupRestoreMutex.withLock {
+        createSnapshotLocked(db, exportedAtEpochMs)
+    }
+
+    /**
+     * Compact JSON bytes for cloud encryption, enforcing the 25 MiB uncompressed cap before upload.
+     */
+    fun encodeCloudSnapshotBytes(snapshot: NagareBackupSnapshot): ByteArray {
+        val bytes = compactJson.encodeToString(snapshot).toByteArray(Charsets.UTF_8)
+        require(bytes.size <= MAX_BACKUP_BYTES) {
+            "Snapshot exceeds 25 MB uncompressed backup limit"
+        }
+        return bytes
+    }
+
+    /**
+     * Deterministic canonical JSON bytes (with `exportedAtEpochMs = 0L`) for zero-knowledge
+     * HMAC deduplication so identical ledger state produces an identical fingerprint.
+     */
+    fun encodeCanonicalSnapshotBytes(snapshot: NagareBackupSnapshot): ByteArray =
+        compactJson.encodeToString(snapshot.copy(exportedAtEpochMs = 0L)).toByteArray(Charsets.UTF_8)
+
+    fun parseAndValidateSnapshotBytes(rawBytes: ByteArray): BackupPreview {
+        require(rawBytes.size <= MAX_BACKUP_BYTES) { "Backup file exceeds 25 MB limit" }
+        val snapshot = prettyJson.decodeFromString<NagareBackupSnapshot>(rawBytes.toString(Charsets.UTF_8))
+        validateSnapshot(snapshot)
+        return BackupPreview(
+            snapshot = snapshot,
+            activeAccountCount = snapshot.accounts.count { it.deletedAtEpochMs == null && !it.isArchived },
+            activeTransactionCount = snapshot.transactions.count { it.deletedAtEpochMs == null && !it.isSandbox },
+            peopleCount = snapshot.people.count { it.deletedAtEpochMs == null && !it.isArchived },
+            customRuleCount = snapshot.smsRules.size,
+        )
+    }
+
     suspend fun exportAndShare(context: Context, db: NagareDatabase): Int {
         val (file, txnCount) = withContext(Dispatchers.IO) {
-            val dao = db.backupDao()
-            val snapshot = db.withTransaction {
-                NagareBackupSnapshot(
-                    exportedAtEpochMs = System.currentTimeMillis(),
-                    ledgerAccounts = dao.getAllLedgerAccounts().map { it.toDto() },
-                    accounts = dao.getAllAccounts().map { it.toDto() },
-                    categories = dao.getAllCategories().map { it.toDto() },
-                    people = dao.getAllPeople().map { it.toDto() },
-                    transactions = dao.getAllTransactions().map { it.toDto() },
-                    postings = dao.getAllPostings().map { it.toDto() },
-                    iouAllocations = dao.getAllIouAllocations().map { it.toDto() },
-                    smsRules = dao.getAllSmsRules().map { it.toDto() },
-                )
-            }
+            // Hold shared lock ONLY while reading consistent DB snapshot (released before file/share I/O)
+            val snapshot = createSnapshot(db)
             val exportsDir = File(context.cacheDir, "exports").apply { mkdirs() }
             val stamp = fileStampFmt.format(Instant.ofEpochMilli(snapshot.exportedAtEpochMs))
             val tmpFile = File(exportsDir, "nagare_backup_$stamp.tmp")
             val outFile = File(exportsDir, "nagare_backup_$stamp.json")
 
             // Atomic write: write to .tmp then rename before cleaning up old backups
-            tmpFile.writeText(json.encodeToString(snapshot), Charsets.UTF_8)
+            tmpFile.writeText(prettyJson.encodeToString(snapshot), Charsets.UTF_8)
             if (!tmpFile.renameTo(outFile)) {
                 tmpFile.copyTo(outFile, overwrite = true)
                 tmpFile.delete()
@@ -297,16 +355,7 @@ object BackupManager {
             out.toByteArray()
         } ?: error("Could not read selected file")
 
-        val snapshot = json.decodeFromString<NagareBackupSnapshot>(rawBytes.toString(Charsets.UTF_8))
-        validateSnapshot(snapshot)
-
-        BackupPreview(
-            snapshot = snapshot,
-            activeAccountCount = snapshot.accounts.count { it.deletedAtEpochMs == null && !it.isArchived },
-            activeTransactionCount = snapshot.transactions.count { it.deletedAtEpochMs == null && !it.isSandbox },
-            peopleCount = snapshot.people.count { it.deletedAtEpochMs == null && !it.isArchived },
-            customRuleCount = snapshot.smsRules.size,
-        )
+        parseAndValidateSnapshotBytes(rawBytes)
     }
 
     internal fun validateSnapshot(snapshot: NagareBackupSnapshot) {
@@ -461,53 +510,73 @@ object BackupManager {
         }
     }
 
-    suspend fun restoreAtomic(context: Context, db: NagareDatabase, snapshot: NagareBackupSnapshot) =
-        withContext(Dispatchers.IO) {
-            restoreMutex.withLock {
-                validateSnapshot(snapshot)
-                // Cancel any pending background capture worker so it cannot race the atomic wipe & restore
-                runCatching { WorkManager.getInstance(context).cancelUniqueWork(CAPTURE_WORK_NAME) }
+    suspend fun restoreAtomic(
+        context: Context,
+        db: NagareDatabase,
+        snapshot: NagareBackupSnapshot,
+        cloudBackupStore: CloudBackupStore? = null,
+    ) = withContext(Dispatchers.IO) {
+        backupRestoreMutex.withLock {
+            validateSnapshot(snapshot)
+            // Cancel pending capture & cloud upload workers so they cannot race the atomic wipe & restore
+            runCatching {
+                val wm = WorkManager.getInstance(context)
+                wm.cancelUniqueWork(NagareWorkNames.CAPTURE_PROCESS)
+                wm.cancelUniqueWork(NagareWorkNames.CLOUD_BACKUP_ONETIME)
+            }
 
-                val dao = db.backupDao()
-                db.withTransaction {
-                    // 1. Demote existing transactions to DRAFT so immutability triggers allow clean wipe
-                    dao.demoteAllTransactionsToDraft()
-                    dao.clearIouAllocations()
-                    dao.clearCapturedEventLinks()
-                    dao.clearRawCapturedEvents()
-                    dao.clearTransactionRevisions()
-                    dao.clearPostings()
-                    dao.clearTransactions()
-                    dao.clearBalanceObservations()
-                    dao.clearAccounts()
-                    dao.clearPeople()
-                    dao.clearCategories()
-                    dao.clearLedgerAccounts()
-                    dao.clearSmsRules()
-                    dao.clearSyncOutbox()
+            val store = cloudBackupStore ?: CloudBackupStore(context.applicationContext)
+            // Advance durable restoreGeneration & clear dedup HMAC BEFORE wiping DB (cancellation-safe!),
+            // so even a mid-restore process death can never allow a pre-restore upload to poison post-restore state.
+            withContext(NonCancellable) {
+                store.onRestoreCompleted()
+            }
 
-                    // 2. Insert parent tables in FK-safe order (null out device-local raw event IDs)
-                    dao.insertLedgerAccounts(snapshot.ledgerAccounts.map { it.toEntity() })
-                    dao.insertCategories(snapshot.categories.map { it.toEntity() })
-                    dao.insertPeople(snapshot.people.map { it.toEntity() })
-                    dao.insertAccounts(snapshot.accounts.map { it.toEntity().copy(lastBankReportRawEventId = null) })
-                    dao.insertSmsRules(snapshot.smsRules.map { it.toEntity() })
+            val dao = db.backupDao()
+            db.withTransaction {
+                // 1. Demote existing transactions to DRAFT so immutability triggers allow clean wipe
+                dao.demoteAllTransactionsToDraft()
+                dao.clearIouAllocations()
+                dao.clearCapturedEventLinks()
+                dao.clearRawCapturedEvents()
+                dao.clearTransactionRevisions()
+                dao.clearPostings()
+                dao.clearTransactions()
+                dao.clearBalanceObservations()
+                dao.clearAccounts()
+                dao.clearPeople()
+                dao.clearCategories()
+                dao.clearLedgerAccounts()
+                dao.clearSmsRules()
+                dao.clearSyncOutbox()
 
-                    // 3. Insert transactions as DRAFT first, insert postings, then flip POSTED (triggers verify balance!)
-                    val draftTxns = snapshot.transactions.map {
-                        it.toEntity().copy(ledgerState = LedgerState.DRAFT.name, rawMessageId = null)
-                    }
-                    dao.insertTransactions(draftTxns)
-                    dao.insertPostings(snapshot.postings.map { it.toEntity() })
-                    for (txn in snapshot.transactions) {
-                        if (txn.ledgerState == LedgerState.POSTED.name) {
-                            dao.markTransactionPosted(txn.id)
-                        }
-                    }
-                    dao.insertIouAllocations(snapshot.iouAllocations.map { it.toEntity() })
+                // 2. Insert parent tables in FK-safe order (null out device-local raw event IDs)
+                dao.insertLedgerAccounts(snapshot.ledgerAccounts.map { it.toEntity() })
+                dao.insertCategories(snapshot.categories.map { it.toEntity() })
+                dao.insertPeople(snapshot.people.map { it.toEntity() })
+                dao.insertAccounts(snapshot.accounts.map { it.toEntity().copy(lastBankReportRawEventId = null) })
+                dao.insertSmsRules(snapshot.smsRules.map { it.toEntity() })
+
+                // 3. Insert transactions as DRAFT first, insert postings, then flip POSTED (triggers verify balance!)
+                val draftTxns = snapshot.transactions.map {
+                    it.toEntity().copy(ledgerState = LedgerState.DRAFT.name, rawMessageId = null)
                 }
+                dao.insertTransactions(draftTxns)
+                dao.insertPostings(snapshot.postings.map { it.toEntity() })
+                for (txn in snapshot.transactions) {
+                    if (txn.ledgerState == LedgerState.POSTED.name) {
+                        dao.markTransactionPosted(txn.id)
+                    }
+                }
+                dao.insertIouAllocations(snapshot.iouAllocations.map { it.toEntity() })
+            }
+
+            // Advance generation again after commit (mandatory & cancellation-safe) to fence any post-start race
+            withContext(NonCancellable) {
+                store.onRestoreCompleted()
             }
         }
+    }
 
     private fun LedgerAccountEntity.toDto() = BackupLedgerAccountDto(
         id, name, bookClass, currencyCode, systemRole, personId, createdAtEpochMs, updatedAtEpochMs, deletedAtEpochMs, revision, originDeviceId,

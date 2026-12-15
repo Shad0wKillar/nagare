@@ -1,10 +1,13 @@
 package pk.nagare.app.platform.capture
 
 import androidx.room.withTransaction
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import pk.nagare.app.feature.settings.BackupManager
 import pk.nagare.core.database.NagareDatabase
 import pk.nagare.core.database.dao.AccountWithBalanceRow
 import pk.nagare.core.database.entity.CapturedEventTransactionLinkEntity
@@ -86,18 +89,22 @@ class CaptureIngestionService(
 
     suspend fun processPendingQueue(): Int {
         ledgerRepo.ensureSeeded()
-        val customRules = loadCustomRuleSpecs()
         var imported = 0
-        var batches = 0
-        while (batches < MAX_BATCHES_PER_SWEEP) {
-            batches++
-            val now = clock.nowEpochMs()
-            val pending = db.captureDao().findPendingRawEvents(nowEpochMs = now, limit = 50)
-            if (pending.isEmpty()) break
-            for (event in pending) {
-                val outcome = runCatching {
+        var processedCount = 0
+        val maxEventsPerSweep = MAX_BATCHES_PER_SWEEP * 50
+        while (processedCount < maxEventsPerSweep) {
+            // Coordinate with BackupManager.backupRestoreMutex per event so neither WorkManager nor
+            // startup sweep can ever read a pre-restore event and commit it onto a freshly restored DB.
+            val outcome = BackupManager.backupRestoreMutex.withLock {
+                val now = clock.nowEpochMs()
+                val event = db.captureDao().findPendingRawEvents(nowEpochMs = now, limit = 1).firstOrNull()
+                    ?: return@withLock null
+                val customRules = loadCustomRuleSpecs()
+                try {
                     processExistingRawEvent(event, customRules)
-                }.getOrElse { err ->
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (err: Throwable) {
                     val nextAttempt = event.attemptCount + 1
                     val backoffMs = 60_000L * (1L shl nextAttempt.coerceAtMost(5))
                     runCatching {
@@ -112,9 +119,9 @@ class CaptureIngestionService(
                     }
                     CaptureOutcome.Rejected(err.message ?: "Processing error")
                 }
-                if (outcome is CaptureOutcome.Imported) imported++
-            }
-            if (pending.size < 50) break
+            } ?: break
+            processedCount++
+            if (outcome is CaptureOutcome.Imported) imported++
         }
         return imported
     }
@@ -122,34 +129,35 @@ class CaptureIngestionService(
     /**
      * Full end-to-end ingestion (used by Simulator, Backfill Import, and direct Notification/SMS handling).
      */
-    suspend fun ingestNow(input: RawSmsInput, allowDuplicateHash: Boolean = false): CaptureOutcome {
-        ledgerRepo.ensureSeeded()
-        val customRules = loadCustomRuleSpecs()
-        val normalized = SmsNormalizer.normalize(input.body)
-        val rawHash = if (allowDuplicateHash) {
-            SmsNormalizer.computeRawHash(input.sender, "$normalized#${idGenerator.nextId()}", input.receivedAtEpochMs)
-        } else {
-            SmsNormalizer.computeRawHash(input.sender, normalized, input.receivedAtEpochMs)
+    suspend fun ingestNow(input: RawSmsInput, allowDuplicateHash: Boolean = false): CaptureOutcome =
+        BackupManager.backupRestoreMutex.withLock {
+            ledgerRepo.ensureSeeded()
+            val customRules = loadCustomRuleSpecs()
+            val normalized = SmsNormalizer.normalize(input.body)
+            val rawHash = if (allowDuplicateHash) {
+                SmsNormalizer.computeRawHash(input.sender, "$normalized#${idGenerator.nextId()}", input.receivedAtEpochMs)
+            } else {
+                SmsNormalizer.computeRawHash(input.sender, normalized, input.receivedAtEpochMs)
+            }
+            val eventId = idGenerator.nextId()
+            val entity = RawCapturedEventEntity(
+                id = eventId,
+                source = input.source.name,
+                sender = input.sender.trim(),
+                packageName = input.packageName,
+                originalTimestampEpochMs = input.receivedAtEpochMs,
+                capturedAtEpochMs = clock.nowEpochMs(),
+                rawBody = input.body.take(1500),
+                normalizedBody = normalized.take(1500),
+                rawHash = rawHash,
+                parseStatus = ParseStatus.RECEIVED.name,
+            )
+            val inserted = db.captureDao().insertRawEventIgnore(entity)
+            if (inserted == -1L) {
+                return@withLock CaptureOutcome.Duplicate("Identical message already captured")
+            }
+            processExistingRawEvent(entity, customRules)
         }
-        val eventId = idGenerator.nextId()
-        val entity = RawCapturedEventEntity(
-            id = eventId,
-            source = input.source.name,
-            sender = input.sender.trim(),
-            packageName = input.packageName,
-            originalTimestampEpochMs = input.receivedAtEpochMs,
-            capturedAtEpochMs = clock.nowEpochMs(),
-            rawBody = input.body.take(1500),
-            normalizedBody = normalized.take(1500),
-            rawHash = rawHash,
-            parseStatus = ParseStatus.RECEIVED.name,
-        )
-        val inserted = db.captureDao().insertRawEventIgnore(entity)
-        if (inserted == -1L) {
-            return CaptureOutcome.Duplicate("Identical message already captured")
-        }
-        return processExistingRawEvent(entity, customRules)
-    }
 
     suspend fun loadCustomRuleSpecs(): List<CustomRuleSpec> =
         db.captureDao().getEnabledSmsRules().mapNotNull { r ->
