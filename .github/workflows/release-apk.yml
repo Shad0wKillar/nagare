@@ -47,7 +47,10 @@ jobs:
           NAGARE_KEYSTORE_PASSWORD: ${{ secrets.NAGARE_KEYSTORE_PASSWORD }}
           NAGARE_KEY_ALIAS: ${{ secrets.NAGARE_KEY_ALIAS }}
           NAGARE_KEY_PASSWORD: ${{ secrets.NAGARE_KEY_PASSWORD }}
-        run: ./gradlew :app:assembleRelease
+        run: |
+          TAG_NAME="${{ github.event.inputs.tag || github.ref_name }}"
+          VER_CODE=$((100 + ${{ github.run_number }}))
+          ./gradlew :app:assembleRelease -PnagareVersionCode="$VER_CODE" -PnagareVersionName="$TAG_NAME"
 
       - name: Prepare one-click APK assets
         id: prep

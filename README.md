@@ -47,6 +47,8 @@ If you want Nagare to automatically log SMS or app alerts from Meezan Bank, Jazz
 
 Whenever a new version is released, simply tap the same [**Download Nagare**](https://github.com/Shad0wkillar/nagare/releases/latest/download/nagare-latest.apk) link at the top of this page and tap **Update**. Your accounts, entries, people, and bills stay safe.
 
+> **Upgrading from an early test build?** If Android says *"App not installed as package conflicts with an existing package"*, open your old Nagare app → **Settings → Save backup** (or **Export JSON**), uninstall the old copy, install `nagare-latest.apk`, and tap **Settings → Restore file**. After that, all future updates will install directly without uninstalling.
+
 ---
 
 ## What You Can Do with Nagare

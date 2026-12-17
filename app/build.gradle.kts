@@ -1,4 +1,5 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import java.util.Properties
 
 plugins {
     alias(libs.plugins.android.application)
@@ -14,8 +15,8 @@ android {
         applicationId = "pk.nagare.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 2
-        versionName = "1.0.0"
+        versionCode = (project.findProperty("nagareVersionCode") as String?)?.toIntOrNull() ?: 2
+        versionName = (project.findProperty("nagareVersionName") as String?)?.removePrefix("v") ?: "1.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -23,14 +24,28 @@ android {
         }
     }
 
+    val localKeystoreProps = Properties().apply {
+        val f = rootProject.file("keystore.properties")
+        if (f.exists()) {
+            f.inputStream().use { load(it) }
+        }
+    }
+    val envKsPath = System.getenv("NAGARE_KEYSTORE_PATH")
+    val localKsPath = localKeystoreProps.getProperty("storeFile")
+    val hasReleaseKeystore = !envKsPath.isNullOrBlank() || !localKsPath.isNullOrBlank()
+
     signingConfigs {
-        create("releaseEnv") {
-            val ksPath = System.getenv("NAGARE_KEYSTORE_PATH")
-            if (!ksPath.isNullOrBlank()) {
-                storeFile = file(ksPath)
+        create("releaseSigning") {
+            if (!envKsPath.isNullOrBlank()) {
+                storeFile = file(envKsPath)
                 storePassword = System.getenv("NAGARE_KEYSTORE_PASSWORD")
                 keyAlias = System.getenv("NAGARE_KEY_ALIAS")
                 keyPassword = System.getenv("NAGARE_KEY_PASSWORD")
+            } else if (!localKsPath.isNullOrBlank()) {
+                storeFile = file(localKsPath)
+                storePassword = localKeystoreProps.getProperty("storePassword")
+                keyAlias = localKeystoreProps.getProperty("keyAlias")
+                keyPassword = localKeystoreProps.getProperty("keyPassword")
             }
         }
     }
@@ -39,9 +54,7 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            val hasEnvKeystore = !System.getenv("NAGARE_KEYSTORE_PATH").isNullOrBlank()
-            // Uses release keystore in CI when configured; falls back to debug key for local sideloading
-            signingConfig = signingConfigs.getByName(if (hasEnvKeystore) "releaseEnv" else "debug")
+            signingConfig = signingConfigs.getByName(if (hasReleaseKeystore) "releaseSigning" else "debug")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
