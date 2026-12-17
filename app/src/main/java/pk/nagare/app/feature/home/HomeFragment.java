@@ -23,6 +23,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import pk.nagare.app.BuildConfig;
 import pk.nagare.app.R;
 import pk.nagare.app.data.UserPreferences;
 import pk.nagare.app.databinding.FragmentHomeBinding;
@@ -89,7 +90,12 @@ public final class HomeFragment extends Fragment {
         binding.rvHomeRecent.setAdapter(recentAdapter);
 
         binding.btnManageAccounts.setOnClickListener(v -> host.navigateToVault(false));
-        binding.cardNeedsNoteBanner.setOnClickListener(v -> host.openCaptureHub());
+        if (BuildConfig.AUTO_CAPTURE_ENABLED) {
+            binding.cardNeedsNoteBanner.setOnClickListener(v -> host.openCaptureHub());
+        } else {
+            binding.cardNeedsNoteBanner.setVisibility(View.GONE);
+            binding.tvHomeEmptyRecent.setText("No entries yet. Tap + to add one.");
+        }
         binding.btnViewAllLedger.setOnClickListener(v -> host.navigateToLedger(
                 new LedgerJumpRequest(System.nanoTime(), null, null, null, "All", "This Month", null, null, null),
                 false
@@ -126,15 +132,17 @@ public final class HomeFragment extends Fragment {
             binding.tvActiveAccountsBadge.setText(safe.size() + (safe.size() == 1 ? " account" : " accounts"));
         });
 
-        host.getNeedsNoteCountLive().observe(getViewLifecycleOwner(), count -> {
-            latestNeedsNoteCount = count != null ? count : 0;
-            renderNeedsNoteBanner();
-        });
+        if (BuildConfig.AUTO_CAPTURE_ENABLED) {
+            host.getNeedsNoteCountLive().observe(getViewLifecycleOwner(), count -> {
+                latestNeedsNoteCount = count != null ? count : 0;
+                renderNeedsNoteBanner();
+            });
 
-        host.getBridge().observeLatestNeedsNoteTransaction().observe(getViewLifecycleOwner(), row -> {
-            latestNeedsNotePreview = row;
-            renderNeedsNoteBanner();
-        });
+            host.getBridge().observeLatestNeedsNoteTransaction().observe(getViewLifecycleOwner(), row -> {
+                latestNeedsNotePreview = row;
+                renderNeedsNoteBanner();
+            });
+        }
 
         host.getBridge().observeBillCycles(null, null, null, null, false).observe(getViewLifecycleOwner(), cycles -> {
             latestBillCycles = cycles != null ? cycles : Collections.emptyList();
@@ -209,7 +217,7 @@ public final class HomeFragment extends Fragment {
 
     private void renderNeedsNoteBanner() {
         if (binding == null) return;
-        if (latestNeedsNoteCount <= 0) {
+        if (!BuildConfig.AUTO_CAPTURE_ENABLED || latestNeedsNoteCount <= 0) {
             binding.cardNeedsNoteBanner.setVisibility(View.GONE);
             return;
         }

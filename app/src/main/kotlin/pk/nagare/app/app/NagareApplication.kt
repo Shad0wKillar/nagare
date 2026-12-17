@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import pk.nagare.app.BuildConfig
 import pk.nagare.app.bridge.NagareBridge
 import pk.nagare.app.data.CloudBackupStore
 import pk.nagare.app.data.ThemeMode
@@ -64,7 +65,9 @@ class AppContainer(context: Context) {
             runCatching { ledgerRepository.ensureBillCycles() }
             _isSeeded.value = true
             // Sweep any raw SMS/notification events that arrived before process death
-            runCatching { captureIngestionService.processPendingQueue() }
+            if (BuildConfig.AUTO_CAPTURE_ENABLED) {
+                runCatching { captureIngestionService.processPendingQueue() }
+            }
         }
         // Automatically debounce cloud backup (60m, KEEP policy) whenever new ledger mutations arrive
         appScope.launch(Dispatchers.IO) {

@@ -29,6 +29,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
+import pk.nagare.app.BuildConfig;
 import pk.nagare.app.R;
 import pk.nagare.app.data.UserPreferences;
 import pk.nagare.app.databinding.FragmentInsightsBinding;
@@ -148,6 +149,9 @@ public final class InsightsFragment extends Fragment {
         });
 
         binding.btnInsAddFirst.setOnClickListener(v -> host.openQuickAdd("OUTFLOW"));
+        if (!BuildConfig.AUTO_CAPTURE_ENABLED) {
+            binding.tvInsEmptySub.setText("Add an expense or income to see your spending charts and breakdowns.");
+        }
 
         host.getAccountsLive().observe(getViewLifecycleOwner(), list -> {
             accounts = list != null ? list : Collections.emptyList();

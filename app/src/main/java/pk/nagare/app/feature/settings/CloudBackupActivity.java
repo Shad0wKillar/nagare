@@ -40,6 +40,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 
+import pk.nagare.app.BuildConfig;
 import pk.nagare.app.R;
 import pk.nagare.app.app.NagareApplication;
 import pk.nagare.app.bridge.NagareBridge;
@@ -704,10 +705,14 @@ public final class CloudBackupActivity extends AppCompatActivity {
         }
         msg.append("Backup date: ").append(dateLabel).append("\n\n")
                 .append("Includes ").append(preview.getActiveAccountCount()).append(" accounts, ")
-                .append(preview.getActiveTransactionCount()).append(" entries, ")
-                .append(preview.getPeopleCount()).append(" people, and ")
-                .append(preview.getCustomRuleCount()).append(" message rules.\n\n")
-                .append("Restoring will replace all data currently on this phone.");
+                .append(preview.getActiveTransactionCount()).append(" entries, ");
+        if (BuildConfig.AUTO_CAPTURE_ENABLED || preview.getCustomRuleCount() > 0) {
+            msg.append(preview.getPeopleCount()).append(" people, and ")
+                    .append(preview.getCustomRuleCount()).append(" message rules.\n\n");
+        } else {
+            msg.append("and ").append(preview.getPeopleCount()).append(" people.\n\n");
+        }
+        msg.append("Restoring will replace all data currently on this phone.");
 
         AlertDialog dialog = new MaterialAlertDialogBuilder(this)
                 .setTitle("Restore Cloud Backup?")

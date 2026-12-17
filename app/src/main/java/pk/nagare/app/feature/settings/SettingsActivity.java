@@ -3,6 +3,7 @@ package pk.nagare.app.feature.settings;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
+import android.view.View;
 
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
@@ -67,7 +68,16 @@ public final class SettingsActivity extends AppCompatActivity {
 
         bridge = ((NagareApplication) getApplication()).getAppContainer().getBridge();
         binding.toolbarSettings.setNavigationOnClickListener(v -> finish());
-        binding.tvAboutVersion.setText("Nagare " + BuildConfig.VERSION_NAME);
+        binding.tvAboutVersion.setText(
+                "Nagare " + BuildConfig.VERSION_NAME + (BuildConfig.AUTO_CAPTURE_ENABLED ? " (Auto-SMS)" : "")
+        );
+        if (!BuildConfig.AUTO_CAPTURE_ENABLED) {
+            binding.tvBackupFileDesc.setText(
+                    "Save a copy of your accounts, entries, people, and bills to your phone, or restore from a saved file."
+            );
+            binding.tvSettingsAutoLoggingHeader.setVisibility(View.GONE);
+            binding.cardMessagesRow.setVisibility(View.GONE);
+        }
 
         bridge.observePreferences().observe(this, prefs -> {
             if (prefs == null || !isUiAlive()) return;
@@ -143,7 +153,7 @@ public final class SettingsActivity extends AppCompatActivity {
         });
 
         binding.cardMessagesRow.setOnClickListener(v -> {
-            if (!backupBusy && isUiAlive()) {
+            if (BuildConfig.AUTO_CAPTURE_ENABLED && !backupBusy && isUiAlive()) {
                 startActivity(new Intent(this, CaptureHubActivity.class));
             }
         });
@@ -223,16 +233,21 @@ public final class SettingsActivity extends AppCompatActivity {
         if (!isUiAlive() || backupBusy) return;
         long snapshotEpochMs = preview.getSnapshot().getExportedAtEpochMs();
         String dateLabel = BACKUP_DATE_FMT.format(Instant.ofEpochMilli(snapshotEpochMs));
-        String msg = "Backup date: " + dateLabel + "\n\n"
-                + "Includes " + preview.getActiveAccountCount() + " accounts, "
-                + preview.getActiveTransactionCount() + " entries, "
-                + preview.getPeopleCount() + " people, and "
-                + preview.getCustomRuleCount() + " message rules.\n\n"
-                + "Restoring will replace all data currently on this phone.";
+        StringBuilder msg = new StringBuilder();
+        msg.append("Backup date: ").append(dateLabel).append("\n\n")
+                .append("Includes ").append(preview.getActiveAccountCount()).append(" accounts, ")
+                .append(preview.getActiveTransactionCount()).append(" entries, ");
+        if (BuildConfig.AUTO_CAPTURE_ENABLED || preview.getCustomRuleCount() > 0) {
+            msg.append(preview.getPeopleCount()).append(" people, and ")
+                    .append(preview.getCustomRuleCount()).append(" message rules.\n\n");
+        } else {
+            msg.append("and ").append(preview.getPeopleCount()).append(" people.\n\n");
+        }
+        msg.append("Restoring will replace all data currently on this phone.");
 
         AlertDialog dialog = new MaterialAlertDialogBuilder(this)
                 .setTitle("Restore Backup File?")
-                .setMessage(msg)
+                .setMessage(msg.toString())
                 .setNegativeButton("Cancel", null)
                 .setPositiveButton("Restore", (d, w) -> {
                     if (backupBusy || !isUiAlive()) return;

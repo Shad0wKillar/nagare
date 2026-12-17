@@ -18,6 +18,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 
+import pk.nagare.app.BuildConfig;
 import pk.nagare.app.R;
 import pk.nagare.app.databinding.SheetAccountEditorBinding;
 import pk.nagare.app.ui.BaseNagareBottomSheet;
@@ -155,6 +156,9 @@ public final class AccountEditorBottomSheet extends BaseNagareBottomSheet {
         binding.btnToggleOpeningEdit.setVisibility(isEdit ? View.VISIBLE : View.GONE);
         binding.layoutAccountEditActions.setVisibility(isEdit ? View.VISIBLE : View.GONE);
         binding.etAccountBalance.setSelectAllOnFocus(isEdit);
+        if (!BuildConfig.AUTO_CAPTURE_ENABLED) {
+            binding.tilAccountLast4.setHint("Last 4 digits (optional)");
+        }
 
         binding.etAccountName.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}

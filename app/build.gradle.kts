@@ -50,6 +50,19 @@ android {
         }
     }
 
+    flavorDimensions += "edition"
+    productFlavors {
+        create("standard") {
+            dimension = "edition"
+            buildConfigField("boolean", "AUTO_CAPTURE_ENABLED", "false")
+        }
+        create("autosms") {
+            dimension = "edition"
+            buildConfigField("boolean", "AUTO_CAPTURE_ENABLED", "true")
+            proguardFile("proguard-autosms.pro")
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true

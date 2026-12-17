@@ -241,23 +241,30 @@ public final class MainActivity extends AppCompatActivity implements NagareHost 
 
         updatePrivacyIcon(isPrivacyMasked());
 
-        captureBadge = BadgeDrawable.create(this);
-        captureBadge.setBackgroundColor(ContextCompat.getColor(this, R.color.nagare_attention));
-        captureBadge.setBadgeTextColor(ContextCompat.getColor(this, R.color.nagare_on_attention));
-        captureBadge.setVisible(false);
-        binding.toolbar.post(() -> {
-            if (!isFinishing() && !isDestroyed() && binding != null && captureBadge != null) {
-                BadgeUtils.attachBadgeDrawable(captureBadge, binding.toolbar, R.id.action_capture);
-            }
-        });
+        MenuItem captureItem = binding.toolbar.getMenu().findItem(R.id.action_capture);
+        if (captureItem != null) {
+            captureItem.setVisible(BuildConfig.AUTO_CAPTURE_ENABLED);
+        }
 
-        needsNoteCountLive.observe(this, count -> {
-            int c = count != null ? count : 0;
-            if (captureBadge != null) {
-                captureBadge.setVisible(c > 0);
-                if (c > 0) captureBadge.setNumber(c);
-            }
-        });
+        if (BuildConfig.AUTO_CAPTURE_ENABLED) {
+            captureBadge = BadgeDrawable.create(this);
+            captureBadge.setBackgroundColor(ContextCompat.getColor(this, R.color.nagare_attention));
+            captureBadge.setBadgeTextColor(ContextCompat.getColor(this, R.color.nagare_on_attention));
+            captureBadge.setVisible(false);
+            binding.toolbar.post(() -> {
+                if (!isFinishing() && !isDestroyed() && binding != null && captureBadge != null) {
+                    BadgeUtils.attachBadgeDrawable(captureBadge, binding.toolbar, R.id.action_capture);
+                }
+            });
+
+            needsNoteCountLive.observe(this, count -> {
+                int c = count != null ? count : 0;
+                if (captureBadge != null) {
+                    captureBadge.setVisible(c > 0);
+                    if (c > 0) captureBadge.setNumber(c);
+                }
+            });
+        }
     }
 
     private void updatePrivacyIcon(boolean masked) {
@@ -421,6 +428,7 @@ public final class MainActivity extends AppCompatActivity implements NagareHost 
 
     @Override
     public void openCaptureHub() {
+        if (!BuildConfig.AUTO_CAPTURE_ENABLED) return;
         startActivity(new Intent(this, CaptureHubActivity.class));
     }
 

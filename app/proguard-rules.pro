@@ -46,7 +46,4 @@
 
 # Keep Room database & WorkManager workers
 -keep class * extends androidx.room.RoomDatabase
--keep class pk.nagare.app.platform.sms.CaptureProcessingWorker { *; }
 -keep class pk.nagare.app.platform.cloud.CloudBackupWorker { *; }
--keep class pk.nagare.app.platform.sms.NagareSmsReceiver { *; }
--keep class pk.nagare.app.platform.notification.NagareNotificationListenerService { *; }

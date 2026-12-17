@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release version tag (e.g. v1.0.0)'
+        description: 'Release version tag (e.g. v1.0.1)'
         required: true
-        default: 'v1.0.0'
+        default: 'v1.0.1'
 
 permissions:
   contents: write
@@ -31,7 +31,7 @@ jobs:
         uses: gradle/actions/setup-gradle@v6
 
       - name: Run unit tests
-        run: ./gradlew :core:model:test :core:ledger:test :core:sms:test :core:sync:test :app:testDebugUnitTest
+        run: ./gradlew :core:model:test :core:ledger:test :core:sms:test :core:sync:test :app:testStandardDebugUnitTest :app:testAutosmsDebugUnitTest
 
       - name: Decode release keystore (if configured)
         env:
@@ -42,7 +42,7 @@ jobs:
             echo "NAGARE_KEYSTORE_PATH=$RUNNER_TEMP/nagare-release.jks" >> "$GITHUB_ENV"
           fi
 
-      - name: Build release APK
+      - name: Build Standard and Auto-SMS release APKs
         env:
           NAGARE_KEYSTORE_PASSWORD: ${{ secrets.NAGARE_KEYSTORE_PASSWORD }}
           NAGARE_KEY_ALIAS: ${{ secrets.NAGARE_KEY_ALIAS }}
@@ -50,7 +50,40 @@ jobs:
         run: |
           TAG_NAME="${{ github.event.inputs.tag || github.ref_name }}"
           VER_CODE=$((100 + ${{ github.run_number }}))
-          ./gradlew :app:assembleRelease -PnagareVersionCode="$VER_CODE" -PnagareVersionName="$TAG_NAME"
+          ./gradlew :app:assembleStandardRelease :app:assembleAutosmsRelease \
+            -PnagareVersionCode="$VER_CODE" \
+            -PnagareVersionName="$TAG_NAME"
+
+      - name: Verify edition permissions
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          AAPT2="$(find "$SDK_ROOT/build-tools" -name aapt2 | sort -V | tail -n 1)"
+          test -x "$AAPT2"
+          STD_APK="app/build/outputs/apk/standard/release/app-standard-release.apk"
+          SMS_APK="app/build/outputs/apk/autosms/release/app-autosms-release.apk"
+
+          STD_PERMS="$("$AAPT2" dump permissions "$STD_APK")"
+          STD_XML="$("$AAPT2" dump xmltree "$STD_APK" --file AndroidManifest.xml)"
+          SMS_PERMS="$("$AAPT2" dump permissions "$SMS_APK")"
+          SMS_XML="$("$AAPT2" dump xmltree "$SMS_APK" --file AndroidManifest.xml)"
+
+          echo "=== Standard APK permissions ==="
+          printf '%s\n' "$STD_PERMS"
+          if grep -E "RECEIVE_SMS|READ_SMS|BIND_NOTIFICATION_LISTENER_SERVICE|BIND_ACCESSIBILITY_SERVICE" <<< "$STD_PERMS"; then
+            echo "ERROR: Standard APK must not declare SMS/NotificationListener permissions!"
+            exit 1
+          fi
+          if grep -E "NagareSmsReceiver|NagareNotificationListenerService|CaptureHubActivity|BIND_NOTIFICATION_LISTENER_SERVICE|BIND_ACCESSIBILITY_SERVICE|BROADCAST_SMS|SMS_RECEIVED" <<< "$STD_XML"; then
+            echo "ERROR: Standard APK manifest must not declare SMS/NotificationListener/Accessibility components or permissions!"
+            exit 1
+          fi
+
+          echo "=== Auto-SMS APK permissions ==="
+          printf '%s\n' "$SMS_PERMS"
+          grep -q "RECEIVE_SMS" <<< "$SMS_PERMS"
+          grep -q "NagareNotificationListenerService" <<< "$SMS_XML"
+          grep -q "BIND_NOTIFICATION_LISTENER_SERVICE" <<< "$SMS_XML"
 
       - name: Prepare one-click APK assets
         id: prep
@@ -58,8 +91,10 @@ jobs:
           TAG_NAME="${{ github.event.inputs.tag || github.ref_name }}"
           echo "tag=$TAG_NAME" >> "$GITHUB_OUTPUT"
           mkdir -p dist
-          cp app/build/outputs/apk/release/app-release.apk "dist/nagare-latest.apk"
-          cp app/build/outputs/apk/release/app-release.apk "dist/nagare-${TAG_NAME}.apk"
+          cp app/build/outputs/apk/standard/release/app-standard-release.apk "dist/nagare-latest.apk"
+          cp app/build/outputs/apk/standard/release/app-standard-release.apk "dist/nagare-${TAG_NAME}.apk"
+          cp app/build/outputs/apk/autosms/release/app-autosms-release.apk "dist/nagare-sms-latest.apk"
+          cp app/build/outputs/apk/autosms/release/app-autosms-release.apk "dist/nagare-sms-${TAG_NAME}.apk"
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v3
@@ -71,3 +106,5 @@ jobs:
           files: |
             dist/nagare-latest.apk
             dist/nagare-${{ steps.prep.outputs.tag }}.apk
+            dist/nagare-sms-latest.apk
+            dist/nagare-sms-${{ steps.prep.outputs.tag }}.apk

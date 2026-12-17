@@ -215,6 +215,7 @@
                             android:textStyle="bold" />
 
                         <TextView
+                            android:id="@+id/tvBackupFileDesc"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="4dp"
@@ -335,6 +336,7 @@
 
                 <!-- Automatic Message Logging Row -->
                 <TextView
+                    android:id="@+id/tvSettingsAutoLoggingHeader"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="18dp"
