@@ -1,0 +1,69 @@
+name: Build & Publish Nagare APK
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release version tag (e.g. v1.0.0)'
+        required: true
+        default: 'v1.0.0'
+
+permissions:
+  contents: write
+
+jobs:
+  release-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run unit tests
+        run: ./gradlew :core:model:test :core:ledger:test :core:sms:test :core:sync:test :app:testDebugUnitTest
+
+      - name: Decode release keystore (if configured)
+        if: ${{ secrets.NAGARE_KEYSTORE_BASE64 != '' }}
+        env:
+          NAGARE_KEYSTORE_BASE64: ${{ secrets.NAGARE_KEYSTORE_BASE64 }}
+        run: |
+          echo "$NAGARE_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/nagare-release.jks"
+          echo "NAGARE_KEYSTORE_PATH=$RUNNER_TEMP/nagare-release.jks" >> "$GITHUB_ENV"
+
+      - name: Build release APK
+        env:
+          NAGARE_KEYSTORE_PASSWORD: ${{ secrets.NAGARE_KEYSTORE_PASSWORD }}
+          NAGARE_KEY_ALIAS: ${{ secrets.NAGARE_KEY_ALIAS }}
+          NAGARE_KEY_PASSWORD: ${{ secrets.NAGARE_KEY_PASSWORD }}
+        run: ./gradlew :app:assembleRelease
+
+      - name: Prepare one-click APK assets
+        id: prep
+        run: |
+          TAG_NAME="${{ github.event.inputs.tag || github.ref_name }}"
+          echo "tag=$TAG_NAME" >> "$GITHUB_OUTPUT"
+          mkdir -p dist
+          cp app/build/outputs/apk/release/app-release.apk "dist/nagare-latest.apk"
+          cp app/build/outputs/apk/release/app-release.apk "dist/nagare-${TAG_NAME}.apk"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.prep.outputs.tag }}
+          name: Nagare ${{ steps.prep.outputs.tag }}
+          make_latest: true
+          generate_release_notes: true
+          files: |
+            dist/nagare-latest.apk
+            dist/nagare-${{ steps.prep.outputs.tag }}.apk

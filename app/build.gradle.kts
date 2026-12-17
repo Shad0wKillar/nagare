@@ -23,12 +23,25 @@ android {
         }
     }
 
+    signingConfigs {
+        create("releaseEnv") {
+            val ksPath = System.getenv("NAGARE_KEYSTORE_PATH")
+            if (!ksPath.isNullOrBlank()) {
+                storeFile = file(ksPath)
+                storePassword = System.getenv("NAGARE_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("NAGARE_KEY_ALIAS")
+                keyPassword = System.getenv("NAGARE_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            // Local sideload signing so assembleRelease installs cleanly on user's device
-            signingConfig = signingConfigs.getByName("debug")
+            val hasEnvKeystore = !System.getenv("NAGARE_KEYSTORE_PATH").isNullOrBlank()
+            // Uses release keystore in CI when configured; falls back to debug key for local sideloading
+            signingConfig = signingConfigs.getByName(if (hasEnvKeystore) "releaseEnv" else "debug")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
