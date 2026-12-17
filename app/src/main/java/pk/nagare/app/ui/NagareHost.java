@@ -15,6 +15,10 @@ import pk.nagare.core.database.entity.CategoryEntity;
 import pk.nagare.core.database.entity.PersonEntity;
 
 public interface NagareHost {
+    int VAULT_ACCOUNTS = 0;
+    int VAULT_PEOPLE = 1;
+    int VAULT_BILLS = 2;
+
     @NonNull NagareBridge getBridge();
     @NonNull LiveData<UserPreferences> getPrefsLive();
     @NonNull LiveData<Boolean> getPrivacyMaskedLive();
@@ -28,11 +32,20 @@ public interface NagareHost {
     boolean isPrivacyMasked();
 
     void openQuickAdd(@NonNull String initialType);
+    void openQuickAddForPerson(@NonNull String personId);
     void openTransactionDetail(@NonNull TransactionSummaryRow txn);
+    void openTransactionDetailById(@NonNull String transactionId);
+    void openAccountEditor(@Nullable AccountWithBalanceRow account);
+    void openPersonDetail(@NonNull String personId);
+    void openRecordIouPayment(@NonNull String personId, @Nullable String targetOriginId);
+    void openBillEditor(@Nullable String billId);
+    void openBillCycleAction(@NonNull String cycleId);
+    void openBillDetail(@NonNull String billId);
     void openCaptureHub();
     void openSettings();
     void navigateToLedger(@NonNull LedgerJumpRequest request, boolean fromInsights);
     void navigateToVault(boolean showPeople);
+    void navigateToVault(int segment);
     void deleteTransactionWithUndo(@NonNull TransactionSummaryRow txn, @Nullable Runnable onFailure);
     void showUndoMessage(@NonNull String message, @NonNull Runnable onUndo);
     void showMessage(@NonNull String message);

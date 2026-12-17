@@ -18,7 +18,7 @@
             android:background="@color/nagare_bg"
             app:navigationIcon="@drawable/ic_arrow_back"
             app:navigationIconTint="@color/nagare_text_primary"
-            app:title="Connect Your Cloudflare"
+            app:title="Set Up Cloud Backup"
             app:titleTextColor="@color/nagare_text_primary" />
 
         <androidx.core.widget.NestedScrollView
@@ -40,7 +40,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:letterSpacing="0.08"
-                    android:text="STEP 1 · CHOOSE CLOUDFLARE MODE"
+                    android:text="STEP 1 · CHOOSE STORAGE TYPE"
                     android:textColor="@color/nagare_text_secondary"
                     android:textSize="12sp"
                     android:textStyle="bold" />
@@ -68,17 +68,17 @@
                                 android:id="@+id/btnModeDirectR2"
                                 style="@style/Widget.Nagare.ToggleButton"
                                 android:layout_width="0dp"
-                                android:layout_height="44dp"
+                                android:layout_height="wrap_content"
                                 android:layout_weight="1"
-                                android:text="Direct R2 (Easy)" />
+                                android:text="Cloud Storage" />
 
                             <com.google.android.material.button.MaterialButton
                                 android:id="@+id/btnModeWorker"
                                 style="@style/Widget.Nagare.ToggleButton"
                                 android:layout_width="0dp"
-                                android:layout_height="44dp"
+                                android:layout_height="wrap_content"
                                 android:layout_weight="1"
-                                android:text="Sync Worker" />
+                                android:text="Custom Server" />
                         </com.google.android.material.button.MaterialButtonToggleGroup>
 
                         <TextView
@@ -104,7 +104,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:letterSpacing="0.08"
-                        android:text="STEP 2 · CREATE BUCKET &amp; SCOPED TOKEN"
+                        android:text="STEP 2 · CONNECT STORAGE"
                         android:textColor="@color/nagare_text_secondary"
                         android:textSize="12sp"
                         android:textStyle="bold" />
@@ -125,16 +125,17 @@
                                 android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
                                 android:lineSpacingExtra="3dp"
-                                android:text="1. Create a private R2 bucket (keep Standard storage class; do NOT enable r2.dev public access or Infrequent Access rules).\n2. Open Manage R2 API Tokens → Create API Token → select Object Read &amp; Write → scope to that single bucket only.\n3. Paste your S3 Endpoint URL (or 32-char Account ID), Bucket Name, Access Key ID, and Secret Access Key below."
+                                android:text="Cloudflare R2 is a private cloud storage service.\n1. Create a private R2 bucket (keep default Standard storage; do not enable public access).\n2. Open Manage R2 API Tokens → Create API Token → Object Read &amp; Write → limit to that single bucket.\n3. Paste your S3 Endpoint URL (or Account ID), Bucket Name, Access Key ID, and Secret Access Key below."
                                 android:textColor="@color/nagare_text_primary"
                                 android:textSize="12.5sp" />
 
                             <com.google.android.material.button.MaterialButton
                                 android:id="@+id/btnOpenCloudflareR2"
-                                style="@style/Widget.Material3.Button.OutlinedButton"
+                                style="@style/Widget.Nagare.CompactOutlinedButton"
                                 android:layout_width="match_parent"
-                                android:layout_height="44dp"
+                                android:layout_height="wrap_content"
                                 android:layout_marginTop="12dp"
+                                android:minHeight="44dp"
                                 android:text="Open Cloudflare R2 Dashboard"
                                 android:textColor="@color/nagare_primary"
                                 app:cornerRadius="12dp"
@@ -199,7 +200,7 @@
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="10dp"
-                                android:text="Access Key ID (Keystore-encrypted on phone)"
+                                android:text="Access Key ID"
                                 android:textColor="@color/nagare_text_secondary"
                                 android:textSize="12sp"
                                 android:textStyle="bold" />
@@ -220,7 +221,7 @@
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="10dp"
-                                android:text="Secret Access Key (Keystore-encrypted on phone)"
+                                android:text="Secret Access Key"
                                 android:textColor="@color/nagare_text_secondary"
                                 android:textSize="12sp"
                                 android:textStyle="bold" />
@@ -241,9 +242,10 @@
                                 android:id="@+id/btnVerifyConnectR2"
                                 style="@style/Widget.Material3.Button"
                                 android:layout_width="match_parent"
-                                android:layout_height="48dp"
+                                android:layout_height="wrap_content"
                                 android:layout_marginTop="14dp"
-                                android:text="Verify &amp; Connect R2 Vault"
+                                android:minHeight="48dp"
+                                android:text="Connect storage"
                                 android:textColor="@color/nagare_on_primary"
                                 app:backgroundTint="@color/nagare_primary"
                                 app:cornerRadius="12dp" />
@@ -264,7 +266,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:letterSpacing="0.08"
-                        android:text="STEP 2 · SELF-HOSTED SYNC WORKER"
+                        android:text="STEP 2 · CONNECT CUSTOM SERVER"
                         android:textColor="@color/nagare_text_secondary"
                         android:textSize="12sp"
                         android:textStyle="bold" />
@@ -284,7 +286,7 @@
                             <TextView
                                 android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
-                                android:text="Enter the HTTPS URL and runtime Sync API Token for your deployed Nagare Sync Worker (verified before saving)."
+                                android:text="Enter the HTTPS address and access token for your own backup server."
                                 android:textColor="@color/nagare_text_secondary"
                                 android:textSize="12sp" />
 
@@ -292,7 +294,7 @@
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="10dp"
-                                android:text="Worker HTTPS URL"
+                                android:text="Server address (https://…)"
                                 android:textColor="@color/nagare_text_secondary"
                                 android:textSize="12sp"
                                 android:textStyle="bold" />
@@ -313,7 +315,7 @@
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="10dp"
-                                android:text="Sync API Token (64-char hex)"
+                                android:text="Access Token"
                                 android:textColor="@color/nagare_text_secondary"
                                 android:textSize="12sp"
                                 android:textStyle="bold" />
@@ -323,7 +325,7 @@
                                 android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="4dp"
-                                android:hint="Paste runtime Sync API Token"
+                                android:hint="Paste your access token"
                                 android:saveEnabled="false"
                                 android:singleLine="true"
                                 android:textColor="@color/nagare_text_primary"
@@ -334,9 +336,10 @@
                                 android:id="@+id/btnVerifyConnectWorker"
                                 style="@style/Widget.Material3.Button"
                                 android:layout_width="match_parent"
-                                android:layout_height="48dp"
+                                android:layout_height="wrap_content"
                                 android:layout_marginTop="14dp"
-                                android:text="Verify &amp; Connect Worker"
+                                android:minHeight="48dp"
+                                android:text="Connect server"
                                 android:textColor="@color/nagare_on_primary"
                                 app:backgroundTint="@color/nagare_primary"
                                 app:cornerRadius="12dp" />
@@ -378,7 +381,7 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="18dp"
                     android:letterSpacing="0.08"
-                    android:text="STEP 3 · ENCRYPTION PASSPHRASE"
+                    android:text="STEP 3 · BACKUP PASSWORD"
                     android:textColor="@color/nagare_text_secondary"
                     android:textSize="12sp"
                     android:textStyle="bold" />
@@ -400,7 +403,7 @@
                             android:id="@+id/tvPassphraseStepSummary"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:text="Zero-knowledge encryption: your passphrase never leaves this device. Save the generated 52-char Recovery Key offline so you can always restore on a new phone."
+                            android:text="Your backup password never leaves this phone. Save the recovery code shown next in a safe place so you can restore on a new phone."
                             android:textColor="@color/nagare_text_secondary"
                             android:textSize="12sp" />
 
@@ -415,7 +418,7 @@
                                 android:id="@+id/etWizardPass"
                                 android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
-                                android:hint="Sync Passphrase (min 8 chars)"
+                                android:hint="Backup password (min 8 characters)"
                                 android:saveEnabled="false"
                                 android:singleLine="true"
                                 android:textColor="@color/nagare_text_primary"
@@ -427,7 +430,7 @@
                                 android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="6dp"
-                                android:hint="Confirm Sync Passphrase"
+                                android:hint="Confirm backup password"
                                 android:saveEnabled="false"
                                 android:singleLine="true"
                                 android:textColor="@color/nagare_text_primary"
@@ -438,9 +441,10 @@
                                 android:id="@+id/btnSaveWizardPassphrase"
                                 style="@style/Widget.Material3.Button.OutlinedButton"
                                 android:layout_width="match_parent"
-                                android:layout_height="48dp"
+                                android:layout_height="wrap_content"
                                 android:layout_marginTop="12dp"
-                                android:text="Derive &amp; Save Encryption Key"
+                                android:minHeight="48dp"
+                                android:text="Save password"
                                 android:textColor="@color/nagare_primary"
                                 app:cornerRadius="12dp"
                                 app:strokeColor="@color/nagare_border" />
@@ -450,9 +454,10 @@
                             android:id="@+id/btnWizardDone"
                             style="@style/Widget.Material3.Button"
                             android:layout_width="match_parent"
-                            android:layout_height="48dp"
+                            android:layout_height="wrap_content"
                             android:layout_marginTop="12dp"
-                            android:text="Done — Return to Settings"
+                            android:minHeight="48dp"
+                            android:text="Done"
                             android:textColor="@color/nagare_on_primary"
                             android:visibility="gone"
                             app:backgroundTint="@color/nagare_inflow"

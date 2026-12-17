@@ -63,17 +63,20 @@ data class Money(
         private const val MAX_INPUT_LENGTH: Int = 32
 
         // Strict grammar: optional +/-, then either plain digits, standard 3-digit grouping,
-        // or South Asian (2,2,...,3) grouping, then optional .d or .dd. No spaces or exponents.
+        // or South Asian (2,2,...,3) grouping with optional .d/.dd (or trailing .), OR leading .d/.dd.
+        // No spaces or exponents.
         private val STRICT_DECIMAL_REGEX = Regex(
-            """^[+-]?(?:\d+|\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})*,\d{3})(?:\.\d{1,2})?$""",
+            """^[+-]?(?:(?:\d+|\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})*,\d{3})(?:\.\d{0,2})?|\.\d{1,2})$""",
         )
+
+        private val TRAILING_ZERO_FRACTION_REGEX = Regex("""^([+-]?[^.]*\.\d{2})0+$""")
 
         val ZERO: Money = Money(0L, DEFAULT_CURRENCY)
 
         fun pkr(amountPaisa: Long): Money = Money(amountPaisa, DEFAULT_CURRENCY)
 
         /**
-         * Parses a strictly validated decimal string (e.g., "1,250.50", "1,45,000", "-500", "0.05")
+         * Parses a strictly validated decimal string (e.g., "1,250.50", "1,45,000", "-500", "0.47", ".47", "12.")
          * into exact integer paisa. Rejects malformed grouping ("1,50"), embedded spaces ("1 2.34"),
          * scientific notation ("1e5"), and >2 fractional digits.
          */
@@ -94,6 +97,28 @@ data class Money(
                 throw IllegalArgumentException("Amount out of range: '$raw'", e)
             }
             return Money(paisa, currencyCode)
+        }
+
+        /**
+         * Forgiving parser for user-entered balance/amount fields: strips optional "Rs."/"PKR"
+         * prefix and whitespace, allows ".47", "0.47", "12.", and trims insignificant trailing zeros
+         * past 2 decimal places (e.g. "0.470" -> "0.47") while rejecting >2 significant decimals.
+         */
+        fun parseUserInput(raw: String, currencyCode: String = DEFAULT_CURRENCY): Money {
+            var cleaned = raw.trim()
+                .replace("\u00A0", " ")
+            if (cleaned.startsWith("Rs.", ignoreCase = true)) {
+                cleaned = cleaned.substring(3).trim()
+            } else if (cleaned.startsWith("Rs", ignoreCase = true) && cleaned.length > 2 && !cleaned[2].isLetter()) {
+                cleaned = cleaned.substring(2).trim()
+            } else if (cleaned.startsWith("PKR", ignoreCase = true)) {
+                cleaned = cleaned.substring(3).trim()
+            }
+            val trailingMatch = TRAILING_ZERO_FRACTION_REGEX.matchEntire(cleaned)
+            if (trailingMatch != null) {
+                cleaned = trailingMatch.groupValues[1]
+            }
+            return parseDecimal(cleaned, currencyCode)
         }
     }
 }

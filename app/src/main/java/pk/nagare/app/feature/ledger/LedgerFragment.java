@@ -5,11 +5,14 @@ import android.graphics.Canvas;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.text.Editable;
 import android.text.TextWatcher;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.PopupMenu;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -39,6 +42,7 @@ import pk.nagare.core.database.dao.AccountLedgerEntryRow;
 import pk.nagare.core.database.dao.AccountWithBalanceRow;
 import pk.nagare.core.database.dao.TransactionSummaryRow;
 import pk.nagare.core.database.entity.CategoryEntity;
+import pk.nagare.core.database.entity.PersonEntity;
 import pk.nagare.core.ledger.PostingEngine;
 import pk.nagare.core.model.KarachiCalendar;
 import pk.nagare.core.model.PeriodKind;
@@ -47,12 +51,16 @@ import pk.nagare.core.model.TransactionType;
 
 public final class LedgerFragment extends Fragment {
 
-    private static final String[] TYPE_FILTERS = {"All", "Outflow", "Inflow", "Transfer", "IOU", "Needs Note"};
+    private static final String[] TYPE_FILTERS = {
+            "All", "Expenses", "Income", "Transfers", "Lend & Borrow", "Bills", "Starting & Fixes", "Add a note"
+    };
     private static final String[] DATE_FILTERS = {"This Month", "Last Month", "This Year", "All Time"};
 
     private FragmentLedgerBinding binding;
     private NagareHost host;
     private TransactionListAdapter adapter;
+    private final Handler searchHandler = new Handler(Looper.getMainLooper());
+    @Nullable private Runnable pendingSearchRunnable = null;
 
     private String query = "";
     private String selectedTypeFilter = "All";
@@ -60,13 +68,18 @@ public final class LedgerFragment extends Fragment {
     @Nullable private String selectedAccountId = null;
     @Nullable private String selectedCategoryId = null;
     @Nullable private String selectedCategoryFallbackName = null;
+    @Nullable private String selectedPersonId = null;
+    @Nullable private String selectedPersonFallbackName = null;
     @Nullable private Long customStartEpochMs = null;
     @Nullable private Long customEndExclusiveEpochMs = null;
     @Nullable private String customDateLabel = null;
+    private boolean showEverything = false;
+    private boolean includeInternalAllocations = false;
     @Nullable private LedgerJumpRequest pendingJump = null;
 
     private List<AccountWithBalanceRow> accounts = Collections.emptyList();
     private List<CategoryEntity> categories = Collections.emptyList();
+    private List<PersonEntity> people = Collections.emptyList();
     private List<TransactionSummaryRow> currentRawTxns = Collections.emptyList();
     private List<TransactionSummaryRow> currentFilteredTxns = Collections.emptyList();
     private long openingBeforePaisa = 0L;
@@ -81,6 +94,48 @@ public final class LedgerFragment extends Fragment {
     public void onAttach(@NonNull Context context) {
         super.onAttach(context);
         host = (NagareHost) context;
+    }
+
+    @Override
+    public void onCreate(@Nullable Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        if (savedInstanceState != null) {
+            query = savedInstanceState.getString("query", "");
+            selectedTypeFilter = savedInstanceState.getString("selectedTypeFilter", "All");
+            selectedDateFilter = savedInstanceState.getString("selectedDateFilter", "This Month");
+            selectedAccountId = savedInstanceState.getString("selectedAccountId");
+            selectedCategoryId = savedInstanceState.getString("selectedCategoryId");
+            selectedCategoryFallbackName = savedInstanceState.getString("selectedCategoryFallbackName");
+            selectedPersonId = savedInstanceState.getString("selectedPersonId");
+            selectedPersonFallbackName = savedInstanceState.getString("selectedPersonFallbackName");
+            if (savedInstanceState.containsKey("customStartEpochMs")) {
+                customStartEpochMs = savedInstanceState.getLong("customStartEpochMs");
+            }
+            if (savedInstanceState.containsKey("customEndExclusiveEpochMs")) {
+                customEndExclusiveEpochMs = savedInstanceState.getLong("customEndExclusiveEpochMs");
+            }
+            customDateLabel = savedInstanceState.getString("customDateLabel");
+            showEverything = savedInstanceState.getBoolean("showEverything", false);
+            includeInternalAllocations = savedInstanceState.getBoolean("includeInternalAllocations", false);
+        }
+    }
+
+    @Override
+    public void onSaveInstanceState(@NonNull Bundle outState) {
+        super.onSaveInstanceState(outState);
+        outState.putString("query", query);
+        outState.putString("selectedTypeFilter", selectedTypeFilter);
+        outState.putString("selectedDateFilter", selectedDateFilter);
+        outState.putString("selectedAccountId", selectedAccountId);
+        outState.putString("selectedCategoryId", selectedCategoryId);
+        outState.putString("selectedCategoryFallbackName", selectedCategoryFallbackName);
+        outState.putString("selectedPersonId", selectedPersonId);
+        outState.putString("selectedPersonFallbackName", selectedPersonFallbackName);
+        if (customStartEpochMs != null) outState.putLong("customStartEpochMs", customStartEpochMs);
+        if (customEndExclusiveEpochMs != null) outState.putLong("customEndExclusiveEpochMs", customEndExclusiveEpochMs);
+        outState.putString("customDateLabel", customDateLabel);
+        outState.putBoolean("showEverything", showEverything);
+        outState.putBoolean("includeInternalAllocations", includeInternalAllocations);
     }
 
     @Nullable
@@ -98,7 +153,6 @@ public final class LedgerFragment extends Fragment {
         binding.rvLedger.setLayoutManager(new LinearLayoutManager(requireContext()));
         binding.rvLedger.setAdapter(adapter);
 
-        // Safe swipe-left-to-delete with red destructive background, trash icon, and ID-based failure recovery
         ColorDrawable deleteBg = new ColorDrawable(ContextCompat.getColor(requireContext(), pk.nagare.app.R.color.nagare_outflow_container));
         Drawable deleteIcon = ContextCompat.getDrawable(requireContext(), pk.nagare.app.R.drawable.ic_delete);
         if (deleteIcon != null) {
@@ -114,6 +168,18 @@ public final class LedgerFragment extends Fragment {
             @Override
             public int getSwipeDirs(@NonNull RecyclerView rv, @NonNull RecyclerView.ViewHolder vh) {
                 if (vh.getItemViewType() != TransactionListAdapter.VIEW_TYPE_TXN) return 0;
+                int pos = vh.getBindingAdapterPosition();
+                TransactionSummaryRow row = adapter.getTransactionAt(pos);
+                if (row == null) return 0;
+                // Protect starting balances, balance fixes, and bill-linked entries from accidental swipe delete
+                if ("OPENING".equals(row.getEntryKind())
+                        || "ADJUSTMENT".equals(row.getEntryKind())
+                        || "BILL_ALLOCATION".equals(row.getEntryKind())
+                        || TransactionType.BILL_PAYMENT.name().equals(row.getType())
+                        || TransactionType.BILL_EXPENSE.name().equals(row.getType())
+                        || TransactionType.BILL_ADVANCE.name().equals(row.getType())) {
+                    return 0;
+                }
                 return super.getSwipeDirs(rv, vh);
             }
 
@@ -150,16 +216,24 @@ public final class LedgerFragment extends Fragment {
         });
         swipeHelper.attachToRecyclerView(binding.rvLedger);
 
+        if (!query.isEmpty()) {
+            binding.etLedgerSearch.setText(query);
+        }
         binding.etLedgerSearch.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
             @Override
             public void afterTextChanged(Editable s) {
                 String next = s != null ? s.toString() : "";
-                if (!next.equals(query)) {
+                if (next.equals(query)) return;
+                if (pendingSearchRunnable != null) {
+                    searchHandler.removeCallbacks(pendingSearchRunnable);
+                }
+                pendingSearchRunnable = () -> {
                     query = next;
                     rebindQueries();
-                }
+                };
+                searchHandler.postDelayed(pendingSearchRunnable, 200L);
             }
         });
 
@@ -173,7 +247,7 @@ public final class LedgerFragment extends Fragment {
                     currentFilteredTxns,
                     runningBalances,
                     count -> host.showMessage("Prepared CSV with " + count + " entries"),
-                    err -> host.showMessage("Export failed: " + err)
+                    err -> host.showMessage("Couldn't export CSV: " + err)
             );
         });
 
@@ -187,7 +261,6 @@ public final class LedgerFragment extends Fragment {
 
         host.getAccountsLive().observe(getViewLifecycleOwner(), list -> {
             accounts = list != null ? list : Collections.emptyList();
-            // Auto-clear stale account filter if a Backup Restore or Archive removed it
             if (selectedAccountId != null) {
                 boolean found = false;
                 for (AccountWithBalanceRow a : accounts) {
@@ -218,6 +291,11 @@ public final class LedgerFragment extends Fragment {
             rebuildScopeChips();
         });
 
+        host.getPeopleLive().observe(getViewLifecycleOwner(), list -> {
+            people = list != null ? list : Collections.emptyList();
+            rebuildScopeChips();
+        });
+
         host.getPrefsLive().observe(getViewLifecycleOwner(), prefs -> refreshList());
         host.getPrivacyMaskedLive().observe(getViewLifecycleOwner(), masked -> refreshList());
 
@@ -240,6 +318,10 @@ public final class LedgerFragment extends Fragment {
     }
 
     private void applyJumpInternal(@NonNull LedgerJumpRequest req) {
+        if (pendingSearchRunnable != null) {
+            searchHandler.removeCallbacks(pendingSearchRunnable);
+            pendingSearchRunnable = null;
+        }
         query = "";
         if (binding.etLedgerSearch.getText() != null && binding.etLedgerSearch.getText().length() > 0) {
             binding.etLedgerSearch.setText("");
@@ -247,14 +329,31 @@ public final class LedgerFragment extends Fragment {
         selectedAccountId = req.accountId;
         selectedCategoryId = req.categoryId;
         selectedCategoryFallbackName = req.categoryName;
-        selectedTypeFilter = req.typeFilter;
+        selectedPersonId = req.personId;
+        selectedPersonFallbackName = req.personName;
+        selectedTypeFilter = normalizeTypeFilter(req.typeFilter);
         selectedDateFilter = req.dateFilter;
         customStartEpochMs = req.customStartEpochMs;
         customEndExclusiveEpochMs = req.customEndExclusiveEpochMs;
         customDateLabel = req.customDateLabel;
+        showEverything = req.includeAdjustments;
+        includeInternalAllocations = req.includeInternalAllocations;
         rebuildTypeChips();
         rebuildScopeChips();
         rebindQueries();
+    }
+
+    @NonNull
+    private String normalizeTypeFilter(@Nullable String raw) {
+        if (raw == null) return "All";
+        switch (raw) {
+            case "Outflow": return "Expenses";
+            case "Inflow": return "Income";
+            case "Transfer": return "Transfers";
+            case "IOU": return "Lend & Borrow";
+            case "Needs Note": return "Add a note";
+            default: return raw;
+        }
     }
 
     public void scrollToTop() {
@@ -264,16 +363,24 @@ public final class LedgerFragment extends Fragment {
     }
 
     private void resetFilters() {
+        if (pendingSearchRunnable != null) {
+            searchHandler.removeCallbacks(pendingSearchRunnable);
+            pendingSearchRunnable = null;
+        }
         query = "";
         if (binding.etLedgerSearch.getText() != null) binding.etLedgerSearch.setText("");
         selectedTypeFilter = "All";
         selectedAccountId = null;
         selectedCategoryId = null;
         selectedCategoryFallbackName = null;
+        selectedPersonId = null;
+        selectedPersonFallbackName = null;
         customStartEpochMs = null;
         customEndExclusiveEpochMs = null;
         customDateLabel = null;
         selectedDateFilter = "This Month";
+        showEverything = false;
+        includeInternalAllocations = false;
         rebuildTypeChips();
         rebuildScopeChips();
         rebindQueries();
@@ -284,7 +391,9 @@ public final class LedgerFragment extends Fragment {
                 || !"All".equals(selectedTypeFilter)
                 || selectedAccountId != null
                 || selectedCategoryId != null
+                || selectedPersonId != null
                 || customStartEpochMs != null
+                || showEverything
                 || !"This Month".equals(selectedDateFilter);
     }
 
@@ -295,6 +404,15 @@ public final class LedgerFragment extends Fragment {
             if (selectedCategoryId.equals(c.getId())) return c.getName();
         }
         return selectedCategoryFallbackName != null ? selectedCategoryFallbackName : "Category";
+    }
+
+    @Nullable
+    private String resolvePersonName() {
+        if (selectedPersonId == null) return null;
+        for (PersonEntity p : people) {
+            if (selectedPersonId.equals(p.getId())) return p.getDisplayName();
+        }
+        return selectedPersonFallbackName != null ? selectedPersonFallbackName : "Person";
     }
 
     @Nullable
@@ -311,30 +429,57 @@ public final class LedgerFragment extends Fragment {
         }
     }
 
+    private void showDateMenu(@NonNull View anchor) {
+        PopupMenu menu = new PopupMenu(requireContext(), anchor);
+        for (int i = 0; i < DATE_FILTERS.length; i++) {
+            menu.getMenu().add(0, i, i, DATE_FILTERS[i]);
+        }
+        menu.setOnMenuItemClickListener(item -> {
+            int idx = item.getItemId();
+            if (idx >= 0 && idx < DATE_FILTERS.length) {
+                customStartEpochMs = null;
+                customEndExclusiveEpochMs = null;
+                customDateLabel = null;
+                selectedDateFilter = DATE_FILTERS[idx];
+                rebuildScopeChips();
+                rebindQueries();
+                return true;
+            }
+            return false;
+        });
+        menu.show();
+    }
+
     private void rebuildScopeChips() {
         if (binding == null) return;
         binding.chipGroupLedgerScope.removeAllViews();
 
-        // Date cycle chip with visual dropdown cue
+        // Date menu chip
         String dateText = (customDateLabel != null ? customDateLabel : selectedDateFilter) + " ▾";
         Chip dateChip = NagareUiUtils.createFilterChip(requireContext(), dateText, true);
-        dateChip.setOnClickListener(v -> {
-            if (customStartEpochMs != null) {
-                customStartEpochMs = null;
-                customEndExclusiveEpochMs = null;
-                customDateLabel = null;
-                selectedDateFilter = "This Month";
-            } else {
-                int idx = 0;
-                for (int i = 0; i < DATE_FILTERS.length; i++) {
-                    if (DATE_FILTERS[i].equals(selectedDateFilter)) { idx = i; break; }
-                }
-                selectedDateFilter = DATE_FILTERS[(idx + 1) % DATE_FILTERS.length];
-            }
+        dateChip.setOnClickListener(this::showDateMenu);
+        binding.chipGroupLedgerScope.addView(dateChip);
+
+        // Show everything toggle chip (includes starting balances & balance fixes)
+        Chip allRecChip = NagareUiUtils.createFilterChip(requireContext(), "Show everything", showEverything);
+        allRecChip.setOnClickListener(v -> {
+            showEverything = !showEverything;
             rebuildScopeChips();
             rebindQueries();
         });
-        binding.chipGroupLedgerScope.addView(dateChip);
+        binding.chipGroupLedgerScope.addView(allRecChip);
+
+        // Active Person chip (clearable)
+        if (selectedPersonId != null) {
+            Chip personChip = NagareUiUtils.createFilterChip(requireContext(), resolvePersonName() + " ×", true);
+            personChip.setOnClickListener(v -> {
+                selectedPersonId = null;
+                selectedPersonFallbackName = null;
+                rebuildScopeChips();
+                rebindQueries();
+            });
+            binding.chipGroupLedgerScope.addView(personChip);
+        }
 
         // Active Category chip (clearable)
         if (selectedCategoryId != null) {
@@ -342,6 +487,7 @@ public final class LedgerFragment extends Fragment {
             catChip.setOnClickListener(v -> {
                 selectedCategoryId = null;
                 selectedCategoryFallbackName = null;
+                includeInternalAllocations = false;
                 rebuildScopeChips();
                 rebindQueries();
             });
@@ -373,12 +519,14 @@ public final class LedgerFragment extends Fragment {
                     for (CategoryEntity c : categories) {
                         if (selectedCategoryId.equals(c.getId())) { catKind = c.getKind(); break; }
                     }
-                    boolean incompatible = "Transfer".equals(label) || "IOU".equals(label)
-                            || ("Inflow".equals(label) && "EXPENSE".equals(catKind))
-                            || ("Outflow".equals(label) && "INCOME".equals(catKind));
+                    boolean incompatible = "Transfers".equals(label) || "Lend & Borrow".equals(label)
+                            || "Starting & Fixes".equals(label)
+                            || ("Income".equals(label) && "EXPENSE".equals(catKind))
+                            || ("Expenses".equals(label) && "INCOME".equals(catKind));
                     if (incompatible) {
                         selectedCategoryId = null;
                         selectedCategoryFallbackName = null;
+                        includeInternalAllocations = false;
                         rebuildScopeChips();
                     }
                 }
@@ -393,22 +541,29 @@ public final class LedgerFragment extends Fragment {
 
         PeriodRange range = resolveDateRange();
         String typeParam = null;
-        if ("Outflow".equals(selectedTypeFilter)) typeParam = TransactionType.OUTFLOW.name();
-        else if ("Inflow".equals(selectedTypeFilter)) typeParam = TransactionType.INFLOW.name();
-        else if ("Transfer".equals(selectedTypeFilter)) typeParam = TransactionType.TRANSFER.name();
-        boolean needsNoteOnly = "Needs Note".equals(selectedTypeFilter);
+        if ("Expenses".equals(selectedTypeFilter)) typeParam = TransactionType.OUTFLOW.name();
+        else if ("Income".equals(selectedTypeFilter)) typeParam = TransactionType.INFLOW.name();
+        else if ("Transfers".equals(selectedTypeFilter)) typeParam = TransactionType.TRANSFER.name();
+        else if ("Lend & Borrow".equals(selectedTypeFilter)) typeParam = "IOU_ALL";
+        else if ("Bills".equals(selectedTypeFilter)) typeParam = "BILLS_ALL";
+        else if ("Starting & Fixes".equals(selectedTypeFilter)) typeParam = "OPENING_ADJ";
+        boolean needsNoteOnly = "Add a note".equals(selectedTypeFilter);
+        boolean fetchAdjustments = showEverything || "Starting & Fixes".equals(selectedTypeFilter);
+        boolean fetchInternal = includeInternalAllocations || "Bills".equals(selectedTypeFilter);
 
         if (activeTxnsLive != null) activeTxnsLive.removeObservers(getViewLifecycleOwner());
-        activeTxnsLive = host.getBridge().observeTransactions(
+        activeTxnsLive = host.getBridge().observeTransactionsExtended(
                 selectedAccountId,
                 typeParam,
                 selectedCategoryId,
-                null,
+                selectedPersonId,
                 needsNoteOnly,
+                fetchAdjustments,
+                fetchInternal,
                 range != null ? range.getStartEpochMs() : null,
                 range != null ? range.getEndExclusiveEpochMs() : null,
                 query,
-                500
+                2000
         );
         activeTxnsLive.observe(getViewLifecycleOwner(), rows -> {
             currentRawTxns = rows != null ? rows : Collections.emptyList();
@@ -485,11 +640,21 @@ public final class LedgerFragment extends Fragment {
 
         List<TransactionSummaryRow> filtered = new ArrayList<>();
         for (TransactionSummaryRow r : currentRawTxns) {
-            if ("IOU".equals(selectedTypeFilter)) {
-                String t = r.getType();
+            String t = r.getType();
+            if ("Lend & Borrow".equals(selectedTypeFilter)) {
                 if (!TransactionType.IOU_GIVEN.name().equals(t)
                         && !TransactionType.IOU_RECEIVED.name().equals(t)
                         && !TransactionType.IOU_SETTLEMENT.name().equals(t)) {
+                    continue;
+                }
+            } else if ("Bills".equals(selectedTypeFilter)) {
+                if (!TransactionType.BILL_PAYMENT.name().equals(t)
+                        && !TransactionType.BILL_EXPENSE.name().equals(t)
+                        && !TransactionType.BILL_ADVANCE.name().equals(t)) {
+                    continue;
+                }
+            } else if ("Starting & Fixes".equals(selectedTypeFilter)) {
+                if (!"OPENING".equals(r.getEntryKind()) && !"ADJUSTMENT".equals(r.getEntryKind())) {
                     continue;
                 }
             }
@@ -500,15 +665,8 @@ public final class LedgerFragment extends Fragment {
         long totalIn = 0L;
         long totalOut = 0L;
         for (TransactionSummaryRow r : filtered) {
-            long attributedFee = feeAttributedToSelection(r);
-            if (TransactionType.INFLOW.name().equals(r.getType())) {
-                totalIn += r.getAmountPaisa();
-                totalOut += attributedFee;
-            } else if (TransactionType.OUTFLOW.name().equals(r.getType())) {
-                totalOut += r.getAmountPaisa() + attributedFee;
-            } else {
-                totalOut += attributedFee;
-            }
+            totalIn += r.getIncomePaisa();
+            totalOut += expenseAttributedToSelection(r);
         }
 
         binding.tvLedgerCount.setText(filtered.size() + (filtered.size() == 1 ? " entry" : " entries"));
@@ -523,11 +681,12 @@ public final class LedgerFragment extends Fragment {
             String dateLabel = customDateLabel != null ? customDateLabel : selectedDateFilter;
             String title;
             if (selectedCategoryId != null) title = "No " + resolveCategoryName() + " entries in " + dateLabel;
+            else if (selectedPersonId != null) title = "No entries with " + resolvePersonName() + " in " + dateLabel;
             else if (!query.trim().isEmpty()) title = "No entries match \"" + query.trim() + "\"";
             else if (!"All".equals(selectedTypeFilter)) title = "No " + selectedTypeFilter + " entries in " + dateLabel;
-            else title = "No statement entries in " + dateLabel;
+            else title = "Nothing here in " + dateLabel;
             binding.tvLedgerEmptyTitle.setText(title);
-            binding.btnLedgerEmptyAction.setText(hasActiveFilter() ? "Reset Filters" : "Add First Entry");
+            binding.btnLedgerEmptyAction.setText(hasActiveFilter() ? "Reset filters" : "Add first entry");
             return;
         }
 
@@ -546,15 +705,8 @@ public final class LedgerFragment extends Fragment {
             long dayIn = 0L;
             long dayOut = 0L;
             for (TransactionSummaryRow r : dayRows) {
-                long attributedFee = feeAttributedToSelection(r);
-                if (TransactionType.INFLOW.name().equals(r.getType())) {
-                    dayIn += r.getAmountPaisa();
-                    dayOut += attributedFee;
-                } else if (TransactionType.OUTFLOW.name().equals(r.getType())) {
-                    dayOut += r.getAmountPaisa() + attributedFee;
-                } else {
-                    dayOut += attributedFee;
-                }
+                dayIn += r.getIncomePaisa();
+                dayOut += expenseAttributedToSelection(r);
             }
             String dayLabel = d.equals(today) ? "Today"
                     : (d.equals(today.minusDays(1)) ? "Yesterday" : NagareUiUtils.DAY_HEADER_FMT.format(d));
@@ -564,6 +716,23 @@ public final class LedgerFragment extends Fragment {
             }
         }
         adapter.submitList(items);
+    }
+
+    private long expenseAttributedToSelection(@NonNull TransactionSummaryRow r) {
+        long postingExp = r.getExpensePaisa();
+        if (postingExp <= 0L) return 0L;
+        if (selectedCategoryId != null) {
+            if (PostingEngine.FEE_CATEGORY_ID.equals(selectedCategoryId)) {
+                return feeAttributedToSelection(r);
+            }
+            // Non-fee category filter: exclude fee posting (belongs to FEE_CATEGORY_ID) so totals match Insights
+            long principalExp = Math.max(0L, postingExp - r.getFeePaisa());
+            return principalExp;
+        }
+        if (selectedAccountId == null) return postingExp;
+        long attributedFee = feeAttributedToSelection(r);
+        long principalExp = Math.max(0L, postingExp - r.getFeePaisa());
+        return principalExp + attributedFee;
     }
 
     private long feeAttributedToSelection(@NonNull TransactionSummaryRow r) {
@@ -579,6 +748,10 @@ public final class LedgerFragment extends Fragment {
     @Override
     public void onDestroyView() {
         super.onDestroyView();
+        if (pendingSearchRunnable != null) {
+            searchHandler.removeCallbacks(pendingSearchRunnable);
+            pendingSearchRunnable = null;
+        }
         activeTxnsLive = null;
         activeOpeningLive = null;
         activeEntriesLive = null;

@@ -1,6 +1,7 @@
 package pk.nagare.core.database
 
 import android.database.sqlite.SQLiteConstraintException
+import androidx.room.testing.MigrationTestHelper
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.flow.first
@@ -10,17 +11,28 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import pk.nagare.core.database.entity.PostingEntity
 import pk.nagare.core.database.entity.TransactionEntity
 import pk.nagare.core.database.repository.NagareLedgerRepository
 import pk.nagare.core.model.AccountKind
+import pk.nagare.core.model.BillAmountMode
+import pk.nagare.core.model.BillKind
 import pk.nagare.core.model.BookClass
 import pk.nagare.core.model.LedgerState
+import pk.nagare.core.model.Money
+import pk.nagare.core.model.RecurrenceUnit
 
 @RunWith(AndroidJUnit4::class)
 class NagareDatabaseTest {
+
+    @get:Rule
+    val migrationHelper = MigrationTestHelper(
+        InstrumentationRegistry.getInstrumentation(),
+        NagareDatabase::class.java,
+    )
 
     private lateinit var db: NagareDatabase
     private lateinit var repo: NagareLedgerRepository
@@ -182,5 +194,163 @@ class NagareDatabaseTest {
         val rec2 = repo.reconcileAccountBalance(cashId, targetBalancePaisa = 100_000L, commandId = "rec-cmd-1")
         assertEquals(rec1, rec2)
         assertEquals(100_000L, repo.observeTotalLiquidPaisa().first())
+    }
+
+    @Test
+    fun decimalOpeningBalanceAndCustomProviderAccount() = runTest {
+        repo.ensureSeeded()
+        val opening47 = Money.parseUserInput("0.47").amountPaisa
+        assertEquals(47L, opening47)
+
+        val nayaId = repo.createAccount(
+            name = "NayaPay",
+            kind = AccountKind.MOBILE_WALLET,
+            openingBalancePaisa = opening47,
+            providerLabel = "NayaPay",
+            institutionCode = "NAYAPAY",
+        )
+        val created = repo.observeAccountsWithBalances().first().first { it.id == nayaId }
+        assertEquals(47L, created.balancePaisa)
+        assertEquals("NayaPay", created.providerLabel)
+        assertEquals(47L, repo.observeTotalLiquidPaisa().first())
+
+        repo.editOpeningBalance(nayaId, Money.parseUserInput("100.47").amountPaisa)
+        assertEquals(10_047L, repo.observeTotalLiquidPaisa().first())
+    }
+
+    @Test
+    fun variableSharedElectricityBillTracksPersonalShareWithZeroFakeIncome() = runTest {
+        repo.ensureSeeded()
+        val cashId = repo.observeAccountsWithBalances().first().first { it.kind == AccountKind.CASH.name }.id
+        repo.editOpeningBalance(cashId, 2_000_000L) // Rs. 20,000 starting cash
+
+        val t0 = System.currentTimeMillis() - 60_000L
+        val todayDay = java.time.LocalDate.now(pk.nagare.core.model.KarachiCalendar.ZONE).toEpochDay()
+        val billId = repo.saveBill(
+            name = "LESCO Electricity",
+            billKind = BillKind.ELECTRICITY,
+            amountMode = BillAmountMode.VARIABLE,
+            categoryId = "cat_bills",
+            defaultAccountId = cashId,
+            intervalUnit = RecurrenceUnit.MONTH,
+            intervalCount = 1,
+            firstDueEpochDay = todayDay,
+            isSharedFunded = true,
+            defaultContributorsCsv = "Family, Renters",
+        )
+        val cycle = repo.observeBillCycles(billId = billId).first().first()
+        assertEquals(null, cycle.amountPaisa)
+
+        // Enter actual monthly bill Rs. 15,000
+        repo.enterBillAmount(cycle.cycleId, 1_500_000L)
+        // Family gives Rs. 5,000, Renters give Rs. 4,000 into Cash
+        repo.recordBillContribution(cycle.cycleId, "Family", false, cashId, 500_000L)
+        repo.recordBillContribution(cycle.cycleId, "Renters", false, cashId, 400_000L)
+        // Pay Rs. 15,000 bill from Cash
+        repo.payBillCycle(cycle.cycleId, cashId, 1_500_000L)
+
+        val updatedCycle = repo.observeBillCycles(cycleId = cycle.cycleId).first().single()
+        assertEquals(600_000L, updatedCycle.personalSharePaisa)
+        assertEquals(0L, updatedCycle.remainingToPayPaisa)
+        assertEquals(0L, updatedCycle.clearingBalancePaisa)
+        assertEquals(1_400_000L, repo.observeTotalLiquidPaisa().first()) // 20k + 5k + 4k - 15k = 14k
+
+        val totals = repo.observePeriodFlowTotals(t0, System.currentTimeMillis() + 60_000L).first()
+        assertEquals(0L, totals.inflowPaisa) // Zero fake income from Family/Renters!
+        assertEquals(600_000L, totals.outflowPaisa) // Only personal Rs. 6,000 share!
+    }
+
+    @Test
+    fun installmentIouAndOpposingDebtOffset() = runTest {
+        repo.ensureSeeded()
+        val cashId = repo.observeAccountsWithBalances().first().first { it.kind == AccountKind.CASH.name }.id
+        repo.editOpeningBalance(cashId, 2_000_000L)
+        val aliId = repo.getOrCreatePerson("Ali")
+        val todayDay = java.time.LocalDate.now(pk.nagare.core.model.KarachiCalendar.ZONE).toEpochDay()
+
+        val iouId = repo.recordIouWithPlan(
+            accountId = cashId,
+            personId = aliId,
+            amountPaisa = 900_000L, // Rs. 9,000 in 3 installments of Rs. 3,000
+            theyOweMe = true,
+            note = "Phone installments",
+            installmentCount = 3,
+            intervalUnit = RecurrenceUnit.MONTH,
+            intervalCount = 1,
+            firstDueEpochDay = todayDay,
+        )
+        // Ali pays Rs. 4,000 (covers #1 fully + Rs. 1,000 toward #2)
+        repo.recordIouSettlementTargeted(
+            accountId = cashId,
+            personId = aliId,
+            amountPaisa = 400_000L,
+            receivingRepayment = true,
+            targetOriginTransactionId = iouId,
+        )
+        // Ali pays our Rs. 2,000 groceries bill (non-cash payable)
+        repo.recordIouWithPlan(
+            accountId = null,
+            personId = aliId,
+            amountPaisa = 200_000L,
+            theyOweMe = false,
+            nonCashExpense = true,
+            categoryId = "cat_groceries",
+            note = "Ali paid groceries",
+        )
+        // Offset opposing Rs. 2,000 balances
+        repo.offsetOpposingIous(aliId, 200_000L)
+
+        val aliBal = repo.observePeopleBalances().first().first { it.id == aliId }
+        assertEquals(300_000L, aliBal.receivablePaisa) // 9k - 4k - 2k = 3k
+        assertEquals(0L, aliBal.payablePaisa)
+    }
+
+    @Test
+    fun migration1To2PreservesV1DataAndPassesRoomSchemaValidation() {
+        val dbName = "nagare_migration_1_2_test.db"
+        val now = 1_765_700_000_000L
+        migrationHelper.createDatabase(dbName, 1).apply {
+            execSQL(
+                """
+                INSERT INTO ledger_accounts (id, name, bookClass, currencyCode, systemRole, createdAtEpochMs, updatedAtEpochMs, revision, originDeviceId)
+                VALUES
+                  ('la_cash', 'Cash', 'ASSET', 'PKR', NULL, $now, $now, 1, 'test'),
+                  ('sys_opening_equity', 'Opening Equity', 'EQUITY', 'PKR', 'OPENING_EQUITY', $now, $now, 1, 'test')
+                """.trimIndent(),
+            )
+            execSQL(
+                """
+                INSERT INTO accounts (id, ledgerAccountId, name, kind, currencyCode, openingBalancePaisa, openingBalanceAsOfEpochMs, colorToken, iconToken, sortOrder, isArchived, createdAtEpochMs, updatedAtEpochMs, revision, originDeviceId)
+                VALUES ('acct_cash', 'la_cash', 'Cash', 'CASH', 'PKR', 12345, $now, 'cyan', 'wallet', 0, 0, $now, $now, 1, 'test')
+                """.trimIndent(),
+            )
+            execSQL(
+                """
+                INSERT INTO transactions (id, type, entryKind, ledgerState, accountId, amountPaisa, feePaisa, feeTreatment, currencyCode, needsNote, isSandbox, source, occurredAtEpochMs, timeZoneIdAtEntry, commandId, createdAtEpochMs, updatedAtEpochMs, revision, originDeviceId)
+                VALUES ('tx_open', 'OPENING', 'OPENING', 'POSTED', 'acct_cash', 12345, 0, 'NONE', 'PKR', 0, 0, 'MANUAL', $now, 'Asia/Karachi', 'cmd_open_1', $now, $now, 1, 'test')
+                """.trimIndent(),
+            )
+            execSQL(
+                """
+                INSERT INTO postings (transactionId, lineOrdinal, ledgerAccountId, signedPaisa, currencyCode, component, occurredAtEpochMs)
+                VALUES
+                  ('tx_open', 0, 'la_cash', 12345, 'PKR', 'OPENING', $now),
+                  ('tx_open', 1, 'sys_opening_equity', -12345, 'PKR', 'OPENING', $now)
+                """.trimIndent(),
+            )
+            close()
+        }
+
+        val migrated = migrationHelper.runMigrationsAndValidate(dbName, 2, true, NagareMigrations.MIGRATION_1_2)
+        migrated.query("SELECT amountPaisa, accountId FROM transactions WHERE id = 'tx_open'").use { c ->
+            assertTrue(c.moveToFirst())
+            assertEquals(12345L, c.getLong(0))
+            assertEquals("acct_cash", c.getString(1))
+        }
+        migrated.query("SELECT COUNT(*) FROM bills").use { c ->
+            assertTrue(c.moveToFirst())
+            assertEquals(0, c.getInt(0))
+        }
+        migrated.close()
     }
 }

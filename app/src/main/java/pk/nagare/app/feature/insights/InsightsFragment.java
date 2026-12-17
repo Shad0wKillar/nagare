@@ -437,22 +437,26 @@ public final class InsightsFragment extends Fragment {
                 btnDrill.setImageResource(R.drawable.ic_chevron_right);
                 btnDrill.setColorFilter(ContextCompat.getColor(ctx, R.color.nagare_primary));
                 btnDrill.setBackgroundColor(0);
-                btnDrill.setContentDescription("View " + r.getCategoryName() + " in Ledger");
+                btnDrill.setContentDescription("View " + r.getCategoryName() + " in Activity");
                 btnDrill.setOnClickListener(v -> {
                     String typeFilter = PostingEngine.FEE_CATEGORY_ID.equals(r.getCategoryId())
                             ? "All"
-                            : (inflowCategories ? "Inflow" : "Outflow");
+                            : (inflowCategories ? "Income" : "All");
                     host.navigateToLedger(
                             new LedgerJumpRequest(
                                     System.nanoTime(),
                                     selectedAccountId,
                                     r.getCategoryId(),
                                     r.getCategoryName(),
+                                    null,
+                                    null,
                                     typeFilter,
                                     "This Month",
                                     range.getStartEpochMs(),
                                     range.getEndExclusiveEpochMs(),
-                                    range.getLabel()
+                                    range.getLabel(),
+                                    false,
+                                    true
                             ),
                             true
                     );
@@ -551,7 +555,7 @@ public final class InsightsFragment extends Fragment {
             int color = a.getBalancePaisa() < 0L ? ContextCompat.getColor(ctx, R.color.nagare_outflow) : colorMap.get(a.getId());
             String share;
             if (masked) share = "••% share";
-            else if (a.getBalancePaisa() < 0L) share = "Overdrawn";
+            else if (a.getBalancePaisa() < 0L) share = "CARD".equals(a.getKind()) ? "Owed" : "Overdrawn";
             else if (positiveTotal <= 0L) share = "0% share";
             else share = Math.round(((double) a.getBalancePaisa() / positiveTotal) * 100.0) + "% share";
 

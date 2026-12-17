@@ -26,16 +26,19 @@
         <TextView
             android:id="@+id/tvAccountPillBalance"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
+            android:layout_height="24dp"
             android:layout_marginTop="4dp"
+            android:ellipsize="end"
             android:fontFeatureSettings="tnum"
+            android:gravity="start|center_vertical"
+            android:includeFontPadding="false"
             android:maxLines="1"
             android:text="Rs. 0"
             android:textColor="@color/nagare_text_primary"
             android:textSize="15sp"
             android:textStyle="bold"
             app:autoSizeMaxTextSize="15sp"
-            app:autoSizeMinTextSize="11sp"
+            app:autoSizeMinTextSize="9sp"
             app:autoSizeTextType="uniform" />
     </LinearLayout>
 </com.google.android.material.card.MaterialCardView>

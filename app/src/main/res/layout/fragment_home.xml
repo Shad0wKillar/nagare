@@ -30,7 +30,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:letterSpacing="0.08"
-                    android:text="TOTAL LIQUID PKR"
+                    android:text="TOTAL BALANCE"
                     android:textColor="@color/nagare_text_secondary"
                     android:textSize="11sp"
                     android:textStyle="bold" />
@@ -38,10 +38,13 @@
                 <TextView
                     android:id="@+id/tvHeroBalance"
                     android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
+                    android:layout_height="48dp"
                     android:layout_marginTop="4dp"
+                    android:ellipsize="end"
                     android:fontFamily="sans-serif-medium"
                     android:fontFeatureSettings="tnum"
+                    android:gravity="start|center_vertical"
+                    android:includeFontPadding="false"
                     android:maxLines="1"
                     android:text="Rs. 0.00"
                     android:textColor="@color/nagare_text_primary"
@@ -63,21 +66,8 @@
                         android:background="@drawable/bg_pill"
                         android:paddingHorizontal="10dp"
                         android:paddingVertical="4dp"
-                        android:text="3 Active Accounts"
+                        android:text="0 accounts"
                         android:textColor="@color/nagare_on_primary_container"
-                        android:textSize="12sp"
-                        android:textStyle="bold" />
-
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginStart="8dp"
-                        android:background="@drawable/bg_pill"
-                        android:backgroundTint="@color/nagare_inflow_container"
-                        android:paddingHorizontal="10dp"
-                        android:paddingVertical="4dp"
-                        android:text="Offline-First"
-                        android:textColor="@color/nagare_inflow"
                         android:textSize="12sp"
                         android:textStyle="bold" />
                 </LinearLayout>
@@ -196,6 +186,71 @@
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 
+        <!-- 3b. Conditional Compact Bills Attention Card -->
+        <com.google.android.material.card.MaterialCardView
+            android:id="@+id/cardBillsAttention"
+            style="@style/Widget.Nagare.Card"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginHorizontal="16dp"
+            android:layout_marginTop="12dp"
+            android:clickable="true"
+            android:focusable="true"
+            android:foreground="?attr/selectableItemBackground"
+            android:visibility="gone"
+            app:strokeColor="@color/nagare_primary">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:padding="14dp">
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginEnd="10dp"
+                    android:layout_weight="1"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:id="@+id/tvBillsAttentionTitle"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:ellipsize="end"
+                        android:maxLines="1"
+                        android:text="Electricity · Enter amount?"
+                        android:textColor="@color/nagare_text_primary"
+                        android:textSize="14sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/tvBillsAttentionSub"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
+                        android:ellipsize="end"
+                        android:maxLines="1"
+                        android:textColor="@color/nagare_text_secondary"
+                        android:textSize="12sp" />
+                </LinearLayout>
+
+                <TextView
+                    android:id="@+id/tvBillsAttentionCta"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:background="@drawable/bg_pill"
+                    android:backgroundTint="@color/nagare_primary"
+                    android:paddingHorizontal="12dp"
+                    android:paddingVertical="5dp"
+                    android:text="Enter"
+                    android:textColor="@color/nagare_on_primary"
+                    android:textSize="12sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+        </com.google.android.material.card.MaterialCardView>
+
         <!-- 4. Period Switcher + Live Flow Summary Card -->
         <com.google.android.material.button.MaterialButtonToggleGroup
             android:id="@+id/toggleHomePeriod"
@@ -211,7 +266,7 @@
                 android:id="@+id/btnPeriodWeek"
                 style="@style/Widget.Nagare.ToggleButton"
                 android:layout_width="0dp"
-                android:layout_height="40dp"
+                android:layout_height="wrap_content"
                 android:layout_weight="1"
                 android:text="Week" />
 
@@ -219,7 +274,7 @@
                 android:id="@+id/btnPeriodMonth"
                 style="@style/Widget.Nagare.ToggleButton"
                 android:layout_width="0dp"
-                android:layout_height="40dp"
+                android:layout_height="wrap_content"
                 android:layout_weight="1"
                 android:text="Month" />
 
@@ -227,7 +282,7 @@
                 android:id="@+id/btnPeriodYear"
                 style="@style/Widget.Nagare.ToggleButton"
                 android:layout_width="0dp"
-                android:layout_height="40dp"
+                android:layout_height="wrap_content"
                 android:layout_weight="1"
                 android:text="Year" />
         </com.google.android.material.button.MaterialButtonToggleGroup>
@@ -296,23 +351,26 @@
                         <TextView
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:text="Inflow"
+                            android:text="Money in"
                             android:textColor="@color/nagare_text_secondary"
                             android:textSize="12sp" />
 
                         <TextView
                             android:id="@+id/tvHomeInflow"
                             android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
+                            android:layout_height="24dp"
                             android:layout_marginTop="2dp"
+                            android:ellipsize="end"
                             android:fontFeatureSettings="tnum"
+                            android:gravity="start|center_vertical"
+                            android:includeFontPadding="false"
                             android:maxLines="1"
                             android:text="+Rs. 0"
                             android:textColor="@color/nagare_inflow"
                             android:textSize="14sp"
                             android:textStyle="bold"
                             app:autoSizeMaxTextSize="14sp"
-                            app:autoSizeMinTextSize="10sp"
+                            app:autoSizeMinTextSize="9sp"
                             app:autoSizeTextType="uniform" />
                     </LinearLayout>
 
@@ -327,24 +385,26 @@
                         <TextView
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:text="Outflow"
+                            android:text="Money out"
                             android:textColor="@color/nagare_text_secondary"
                             android:textSize="12sp" />
 
                         <TextView
                             android:id="@+id/tvHomeOutflow"
                             android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
+                            android:layout_height="24dp"
                             android:layout_marginTop="2dp"
+                            android:ellipsize="end"
                             android:fontFeatureSettings="tnum"
-                            android:gravity="center_horizontal"
+                            android:gravity="center"
+                            android:includeFontPadding="false"
                             android:maxLines="1"
                             android:text="-Rs. 0"
                             android:textColor="@color/nagare_outflow"
                             android:textSize="14sp"
                             android:textStyle="bold"
                             app:autoSizeMaxTextSize="14sp"
-                            app:autoSizeMinTextSize="10sp"
+                            app:autoSizeMinTextSize="9sp"
                             app:autoSizeTextType="uniform" />
                     </LinearLayout>
 
@@ -358,24 +418,26 @@
                         <TextView
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:text="Net Flow"
+                            android:text="Net"
                             android:textColor="@color/nagare_text_secondary"
                             android:textSize="12sp" />
 
                         <TextView
                             android:id="@+id/tvHomeNet"
                             android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
+                            android:layout_height="24dp"
                             android:layout_marginTop="2dp"
+                            android:ellipsize="end"
                             android:fontFeatureSettings="tnum"
-                            android:gravity="end"
+                            android:gravity="end|center_vertical"
+                            android:includeFontPadding="false"
                             android:maxLines="1"
                             android:text="+Rs. 0"
                             android:textColor="@color/nagare_inflow"
                             android:textSize="14sp"
                             android:textStyle="bold"
                             app:autoSizeMaxTextSize="14sp"
-                            app:autoSizeMinTextSize="10sp"
+                            app:autoSizeMinTextSize="9sp"
                             app:autoSizeTextType="uniform" />
                     </LinearLayout>
                 </LinearLayout>
@@ -429,7 +491,7 @@
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
                 android:letterSpacing="0.08"
-                android:text="RECENT ACTIVITY"
+                android:text="RECENT"
                 android:textColor="@color/nagare_text_secondary"
                 android:textSize="12sp"
                 android:textStyle="bold" />
@@ -466,7 +528,7 @@
             android:paddingTop="12dp"
             android:paddingEnd="84dp"
             android:paddingBottom="16dp"
-            android:text="No transactions yet. Tap + to log cash or open SMS Capture Hub."
+            android:text="No entries yet. Tap + to add one, or enable bank &amp; wallet messages."
             android:textColor="@color/nagare_text_secondary"
             android:textSize="13sp"
             android:visibility="gone" />

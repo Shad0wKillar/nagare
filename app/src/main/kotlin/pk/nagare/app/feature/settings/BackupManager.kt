@@ -21,19 +21,31 @@ import pk.nagare.app.data.CloudBackupStore
 import pk.nagare.app.platform.NagareWorkNames
 import pk.nagare.core.database.NagareDatabase
 import pk.nagare.core.database.entity.AccountEntity
+import pk.nagare.core.database.entity.BillCycleEntity
+import pk.nagare.core.database.entity.BillEntity
+import pk.nagare.core.database.entity.BillJournalLinkEntity
+import pk.nagare.core.database.entity.BillShareEntity
 import pk.nagare.core.database.entity.CategoryEntity
 import pk.nagare.core.database.entity.IouAllocationEntity
+import pk.nagare.core.database.entity.IouInstallmentEntity
+import pk.nagare.core.database.entity.IouPlanEntity
 import pk.nagare.core.database.entity.LedgerAccountEntity
 import pk.nagare.core.database.entity.PersonEntity
+import pk.nagare.core.database.entity.PersonNoteEntity
 import pk.nagare.core.database.entity.PostingEntity
 import pk.nagare.core.database.entity.SmsRuleEntity
 import pk.nagare.core.database.entity.TransactionEntity
 import pk.nagare.core.model.AccountKind
+import pk.nagare.core.model.BillAmountMode
+import pk.nagare.core.model.BillJournalRole
+import pk.nagare.core.model.BillKind
 import pk.nagare.core.model.BookClass
 import pk.nagare.core.model.CategoryKind
 import pk.nagare.core.model.EntryKind
 import pk.nagare.core.model.FeeTreatment
+import pk.nagare.core.model.IouScheduleKind
 import pk.nagare.core.model.LedgerState
+import pk.nagare.core.model.RecurrenceUnit
 import pk.nagare.core.model.SystemLedgerRole
 import pk.nagare.core.model.TransactionSource
 import pk.nagare.core.model.TransactionType
@@ -65,6 +77,7 @@ data class BackupAccountDto(
     val ledgerAccountId: String,
     val name: String,
     val kind: String,
+    val providerLabel: String? = null,
     val currencyCode: String,
     val openingBalancePaisa: Long = 0L,
     val openingBalanceAsOfEpochMs: Long,
@@ -126,7 +139,7 @@ data class BackupTransactionDto(
     val type: String? = null,
     val entryKind: String,
     val ledgerState: String,
-    val accountId: String,
+    val accountId: String? = null,
     val counterAccountId: String? = null,
     val amountPaisa: Long,
     val feePaisa: Long = 0L,
@@ -194,6 +207,122 @@ data class BackupSmsRuleDto(
 )
 
 @Serializable
+data class BackupIouPlanDto(
+    val originTransactionId: String,
+    val scheduleKind: String,
+    val firstDueEpochDay: Long,
+    val intervalUnit: String? = null,
+    val intervalCount: Int? = null,
+    val anchorDayOfMonth: Int? = null,
+    val notes: String? = null,
+    val createdAtEpochMs: Long,
+    val updatedAtEpochMs: Long,
+    val deletedAtEpochMs: Long? = null,
+    val revision: Long = 1L,
+    val originDeviceId: String,
+)
+
+@Serializable
+data class BackupIouInstallmentDto(
+    val originTransactionId: String,
+    val installmentNo: Int,
+    val dueEpochDay: Long,
+    val principalPaisa: Long,
+    val notes: String? = null,
+)
+
+@Serializable
+data class BackupPersonNoteDto(
+    val id: String,
+    val personId: String,
+    val body: String,
+    val occurredAtEpochMs: Long,
+    val transactionId: String? = null,
+    val createdAtEpochMs: Long,
+    val updatedAtEpochMs: Long,
+    val deletedAtEpochMs: Long? = null,
+    val revision: Long = 1L,
+    val originDeviceId: String,
+)
+
+@Serializable
+data class BackupBillDto(
+    val id: String,
+    val name: String,
+    val billKind: String,
+    val providerLabel: String? = null,
+    val consumerReference: String? = null,
+    val categoryId: String,
+    val defaultAccountId: String? = null,
+    val currencyCode: String = "PKR",
+    val amountMode: String,
+    val fixedAmountPaisa: Long? = null,
+    val estimatedAmountPaisa: Long? = null,
+    val intervalUnit: String = "MONTH",
+    val intervalCount: Int = 1,
+    val firstDueEpochDay: Long,
+    val anchorDayOfMonth: Int? = null,
+    val endEpochDay: Long? = null,
+    val reminderDaysBefore: Int = 5,
+    val isSharedFunded: Boolean = false,
+    val defaultContributorsCsv: String? = null,
+    val isArchived: Boolean = false,
+    val notes: String? = null,
+    val createdAtEpochMs: Long,
+    val updatedAtEpochMs: Long,
+    val deletedAtEpochMs: Long? = null,
+    val revision: Long = 1L,
+    val originDeviceId: String,
+)
+
+@Serializable
+data class BackupBillCycleDto(
+    val id: String,
+    val billId: String,
+    val scheduledDueEpochDay: Long,
+    val dueEpochDay: Long,
+    val periodStartEpochDay: Long,
+    val periodEndExclusiveEpochDay: Long,
+    val amountMode: String,
+    val amountPaisa: Long? = null,
+    val externalDirectPaidPaisa: Long = 0L,
+    val currencyCode: String = "PKR",
+    val categoryId: String,
+    val clearingLedgerAccountId: String,
+    val skippedAtEpochMs: Long? = null,
+    val notes: String? = null,
+    val createdAtEpochMs: Long,
+    val updatedAtEpochMs: Long,
+    val deletedAtEpochMs: Long? = null,
+    val revision: Long = 1L,
+    val originDeviceId: String,
+)
+
+@Serializable
+data class BackupBillShareDto(
+    val id: String,
+    val cycleId: String,
+    val personId: String,
+    val expectedPaisa: Long,
+    val notes: String? = null,
+    val createdAtEpochMs: Long,
+    val updatedAtEpochMs: Long,
+    val deletedAtEpochMs: Long? = null,
+    val revision: Long = 1L,
+    val originDeviceId: String,
+)
+
+@Serializable
+data class BackupBillJournalLinkDto(
+    val transactionId: String,
+    val cycleId: String,
+    val shareId: String? = null,
+    val role: String,
+    val operationGroupId: String,
+    val createdAtEpochMs: Long,
+)
+
+@Serializable
 data class NagareBackupSnapshot(
     val format: String = "nagare_backup",
     val schemaVersion: Int = 1,
@@ -206,6 +335,13 @@ data class NagareBackupSnapshot(
     val postings: List<BackupPostingDto>,
     val iouAllocations: List<BackupIouAllocationDto>,
     val smsRules: List<BackupSmsRuleDto>,
+    val iouPlans: List<BackupIouPlanDto> = emptyList(),
+    val iouInstallments: List<BackupIouInstallmentDto> = emptyList(),
+    val personNotes: List<BackupPersonNoteDto> = emptyList(),
+    val bills: List<BackupBillDto> = emptyList(),
+    val billCycles: List<BackupBillCycleDto> = emptyList(),
+    val billShares: List<BackupBillShareDto> = emptyList(),
+    val billJournalLinks: List<BackupBillJournalLinkDto> = emptyList(),
 )
 
 data class BackupPreview(
@@ -248,6 +384,7 @@ object BackupManager {
         val dao = db.backupDao()
         db.withTransaction {
             NagareBackupSnapshot(
+                schemaVersion = 2,
                 exportedAtEpochMs = exportedAtEpochMs,
                 ledgerAccounts = dao.getAllLedgerAccounts().map { it.toDto() },
                 accounts = dao.getAllAccounts().map { it.toDto() },
@@ -257,6 +394,13 @@ object BackupManager {
                 postings = dao.getAllPostings().map { it.toDto() },
                 iouAllocations = dao.getAllIouAllocations().map { it.toDto() },
                 smsRules = dao.getAllSmsRules().map { it.toDto() },
+                iouPlans = dao.getAllIouPlans().map { it.toDto() },
+                iouInstallments = dao.getAllIouInstallments().map { it.toDto() },
+                personNotes = dao.getAllPersonNotes().map { it.toDto() },
+                bills = dao.getAllBills().map { it.toDto() },
+                billCycles = dao.getAllBillCycles().map { it.toDto() },
+                billShares = dao.getAllBillShares().map { it.toDto() },
+                billJournalLinks = dao.getAllBillJournalLinks().map { it.toDto() },
             )
         }
     }
@@ -360,7 +504,7 @@ object BackupManager {
 
     internal fun validateSnapshot(snapshot: NagareBackupSnapshot) {
         require(snapshot.format == "nagare_backup") { "Unrecognized backup format" }
-        require(snapshot.schemaVersion == 1) { "Unsupported backup schema version ${snapshot.schemaVersion}" }
+        require(snapshot.schemaVersion in 1..2) { "Unsupported backup schema version ${snapshot.schemaVersion}" }
         require(snapshot.ledgerAccounts.isNotEmpty() && snapshot.accounts.isNotEmpty()) {
             "Backup contains no accounts"
         }
@@ -429,11 +573,23 @@ object BackupManager {
             t.type?.let { require(runCatching { TransactionType.valueOf(it) }.isSuccess) { "Invalid type $it" } }
             require(runCatching { FeeTreatment.valueOf(t.feeTreatment) }.isSuccess) { "Invalid feeTreatment ${t.feeTreatment}" }
             require(runCatching { TransactionSource.valueOf(t.source) }.isSuccess) { "Invalid source ${t.source}" }
-            if (entryKind == EntryKind.BUSINESS) {
+            if (entryKind == EntryKind.BUSINESS || entryKind == EntryKind.BILL_ALLOCATION) {
                 require(t.amountPaisa > 0L && t.feePaisa >= 0L) { "Business transaction ${t.id} has invalid amounts" }
             }
-            val acct = accountById[t.accountId] ?: error("Transaction ${t.id} references missing account ${t.accountId}")
-            require(acct.currencyCode == t.currencyCode) { "Transaction ${t.id} currency differs from account" }
+            if (snapshot.schemaVersion == 1) {
+                require(!t.accountId.isNullOrBlank()) { "v1 transaction ${t.id} requires accountId" }
+            }
+            if (t.accountId != null) {
+                val acct = accountById[t.accountId] ?: error("Transaction ${t.id} references missing account ${t.accountId}")
+                require(acct.currencyCode == t.currencyCode) { "Transaction ${t.id} currency differs from account" }
+            } else {
+                require(
+                    t.type == TransactionType.BILL_EXPENSE.name ||
+                        t.type == TransactionType.IOU_GIVEN.name ||
+                        t.type == TransactionType.IOU_RECEIVED.name ||
+                        t.type == TransactionType.IOU_SETTLEMENT.name,
+                ) { "Transaction ${t.id} cannot omit accountId for type ${t.type}" }
+            }
             t.counterAccountId?.let { cid ->
                 val cAcct = accountById[cid] ?: error("Transaction ${t.id} references missing counterAccount $cid")
                 require(cAcct.currencyCode == t.currencyCode) { "Transaction ${t.id} counterAccount currency mismatch" }
@@ -462,14 +618,14 @@ object BackupManager {
             if (t.ledgerState == LedgerState.POSTED.name) {
                 val lines = postingsByTxn[t.id].orEmpty()
                 require(lines.size >= 2) { "Posted transaction ${t.id} has fewer than 2 postings" }
-                val sum = lines.sumOf { it.signedPaisa }
+                val sum = lines.fold(0L) { acc, line -> Math.addExact(acc, line.signedPaisa) }
                 require(sum == 0L) { "Posted transaction ${t.id} is unbalanced (sum=$sum)" }
             }
         }
 
-        // 7. Validate IOU allocations (positive, valid types, matching person, within origin & settlement capacity)
+        // 7. Validate IOU allocations (positive, valid types, matching person, within origin & per-direction settlement capacity)
         val allocatedByOrigin = HashMap<String, Long>()
-        val allocatedBySettlement = HashMap<String, Long>()
+        val allocatedBySettlementAndDirection = HashMap<Pair<String, String>, Long>()
         val seenAllocPairs = HashSet<Pair<String, String>>(snapshot.iouAllocations.size)
         for (alloc in snapshot.iouAllocations) {
             require(seenAllocPairs.add(alloc.settlementTransactionId to alloc.originTransactionId)) {
@@ -489,13 +645,14 @@ object BackupManager {
 
             // Only count active posted allocations against caps
             if (settlement.ledgerState == LedgerState.POSTED.name && settlement.deletedAtEpochMs == null) {
-                val newOriginTotal = (allocatedByOrigin[origin.id] ?: 0L) + alloc.allocatedPrincipalPaisa
+                val newOriginTotal = Math.addExact(allocatedByOrigin[origin.id] ?: 0L, alloc.allocatedPrincipalPaisa)
                 require(newOriginTotal <= origin.amountPaisa) { "IOU origin ${origin.id} is over-allocated" }
                 allocatedByOrigin[origin.id] = newOriginTotal
 
-                val newSettleTotal = (allocatedBySettlement[settlement.id] ?: 0L) + alloc.allocatedPrincipalPaisa
+                val settleKey = settlement.id to (origin.type ?: "")
+                val newSettleTotal = Math.addExact(allocatedBySettlementAndDirection[settleKey] ?: 0L, alloc.allocatedPrincipalPaisa)
                 require(newSettleTotal <= settlement.amountPaisa) { "IOU settlement ${settlement.id} exceeds principal" }
-                allocatedBySettlement[settlement.id] = newSettleTotal
+                allocatedBySettlementAndDirection[settleKey] = newSettleTotal
             }
         }
 
@@ -507,6 +664,57 @@ object BackupManager {
             if (r.senderPattern.isNotBlank()) {
                 require(runCatching { Regex(r.senderPattern) }.isSuccess) { "Invalid senderPattern in rule ${r.name}" }
             }
+        }
+
+        // 9. Validate v2 tables (IOU plans, installments, person notes, bills, cycles, shares, journal links)
+        val planIds = HashSet<String>(snapshot.iouPlans.size)
+        for (p in snapshot.iouPlans) {
+            require(planIds.add(p.originTransactionId)) { "Duplicate IOU plan ${p.originTransactionId}" }
+            require(p.originTransactionId in txnById) { "IOU plan missing origin transaction" }
+            require(runCatching { IouScheduleKind.valueOf(p.scheduleKind) }.isSuccess) { "Invalid scheduleKind ${p.scheduleKind}" }
+        }
+        val seenInst = HashSet<Pair<String, Int>>(snapshot.iouInstallments.size)
+        for (inst in snapshot.iouInstallments) {
+            require(seenInst.add(inst.originTransactionId to inst.installmentNo)) { "Duplicate installment row" }
+            require(inst.originTransactionId in planIds) { "Installment missing parent plan" }
+            require(inst.installmentNo > 0 && inst.principalPaisa > 0L) { "Invalid installment values" }
+        }
+        val noteIds = HashSet<String>(snapshot.personNotes.size)
+        for (n in snapshot.personNotes) {
+            require(n.id.isNotBlank() && noteIds.add(n.id)) { "Duplicate person note ID" }
+            require(n.personId in personIds) { "Person note references missing person" }
+            n.transactionId?.let { require(it in txnById) { "Person note references missing transaction" } }
+        }
+        val billIds = HashSet<String>(snapshot.bills.size)
+        for (b in snapshot.bills) {
+            require(b.id.isNotBlank() && billIds.add(b.id)) { "Duplicate bill ID ${b.id}" }
+            require(runCatching { BillKind.valueOf(b.billKind) }.isSuccess) { "Invalid billKind ${b.billKind}" }
+            require(runCatching { BillAmountMode.valueOf(b.amountMode) }.isSuccess) { "Invalid amountMode ${b.amountMode}" }
+            require(runCatching { RecurrenceUnit.valueOf(b.intervalUnit) }.isSuccess) { "Invalid intervalUnit ${b.intervalUnit}" }
+            require(b.categoryId in categoryIds) { "Bill ${b.id} missing category" }
+            b.defaultAccountId?.let { require(it in accountById) { "Bill ${b.id} missing defaultAccount" } }
+        }
+        val cycleIds = HashSet<String>(snapshot.billCycles.size)
+        for (c in snapshot.billCycles) {
+            require(c.id.isNotBlank() && cycleIds.add(c.id)) { "Duplicate bill cycle ID ${c.id}" }
+            require(c.billId in billIds) { "Bill cycle missing parent bill" }
+            require(c.categoryId in categoryIds) { "Bill cycle missing category" }
+            require(c.clearingLedgerAccountId in ledgerById) { "Bill cycle missing clearing ledger" }
+        }
+        val shareIds = HashSet<String>(snapshot.billShares.size)
+        for (s in snapshot.billShares) {
+            require(s.id.isNotBlank() && shareIds.add(s.id)) { "Duplicate bill share ID ${s.id}" }
+            require(s.cycleId in cycleIds) { "Bill share missing parent cycle" }
+            require(s.personId in personIds) { "Bill share missing person" }
+            require(s.expectedPaisa >= 0L) { "Bill share expectedPaisa must be non-negative" }
+        }
+        val linkTxnIds = HashSet<String>(snapshot.billJournalLinks.size)
+        for (l in snapshot.billJournalLinks) {
+            require(linkTxnIds.add(l.transactionId)) { "Duplicate bill journal link" }
+            require(l.transactionId in txnById) { "Bill journal link missing transaction" }
+            require(l.cycleId in cycleIds) { "Bill journal link missing cycle" }
+            l.shareId?.let { require(it in shareIds) { "Bill journal link missing share" } }
+            require(runCatching { BillJournalRole.valueOf(l.role) }.isSuccess) { "Invalid bill journal role ${l.role}" }
         }
     }
 
@@ -536,6 +744,13 @@ object BackupManager {
             db.withTransaction {
                 // 1. Demote existing transactions to DRAFT so immutability triggers allow clean wipe
                 dao.demoteAllTransactionsToDraft()
+                dao.clearBillJournalLinks()
+                dao.clearBillShares()
+                dao.clearBillCycles()
+                dao.clearBills()
+                dao.clearIouInstallments()
+                dao.clearIouPlans()
+                dao.clearPersonNotes()
                 dao.clearIouAllocations()
                 dao.clearCapturedEventLinks()
                 dao.clearRawCapturedEvents()
@@ -557,18 +772,32 @@ object BackupManager {
                 dao.insertAccounts(snapshot.accounts.map { it.toEntity().copy(lastBankReportRawEventId = null) })
                 dao.insertSmsRules(snapshot.smsRules.map { it.toEntity() })
 
-                // 3. Insert transactions as DRAFT first, insert postings, then flip POSTED (triggers verify balance!)
+                // 3. Insert transactions as DRAFT first, then postings, plans, bills, links, and allocations BEFORE posting!
                 val draftTxns = snapshot.transactions.map {
                     it.toEntity().copy(ledgerState = LedgerState.DRAFT.name, rawMessageId = null)
                 }
                 dao.insertTransactions(draftTxns)
                 dao.insertPostings(snapshot.postings.map { it.toEntity() })
+                dao.insertBills(snapshot.bills.map { it.toEntity() })
+                dao.insertBillCycles(snapshot.billCycles.map { it.toEntity() })
+                dao.insertBillShares(snapshot.billShares.map { it.toEntity() })
+                dao.insertBillJournalLinks(snapshot.billJournalLinks.map { it.toEntity() })
+                dao.insertIouPlans(snapshot.iouPlans.map { it.toEntity() })
+                dao.insertIouInstallments(snapshot.iouInstallments.map { it.toEntity() })
+                dao.insertPersonNotes(snapshot.personNotes.map { it.toEntity() })
+                dao.insertIouAllocations(snapshot.iouAllocations.map { it.toEntity() })
+
+                // 4. Post non-settlement transactions first, then settlements
                 for (txn in snapshot.transactions) {
-                    if (txn.ledgerState == LedgerState.POSTED.name) {
+                    if (txn.ledgerState == LedgerState.POSTED.name && txn.type != TransactionType.IOU_SETTLEMENT.name) {
                         dao.markTransactionPosted(txn.id)
                     }
                 }
-                dao.insertIouAllocations(snapshot.iouAllocations.map { it.toEntity() })
+                for (txn in snapshot.transactions) {
+                    if (txn.ledgerState == LedgerState.POSTED.name && txn.type == TransactionType.IOU_SETTLEMENT.name) {
+                        dao.markTransactionPosted(txn.id)
+                    }
+                }
             }
 
             // Advance generation again after commit (mandatory & cancellation-safe) to fence any post-start race
@@ -587,17 +816,59 @@ object BackupManager {
     )
 
     private fun AccountEntity.toDto() = BackupAccountDto(
-        id, ledgerAccountId, name, kind, currencyCode, openingBalancePaisa, openingBalanceAsOfEpochMs, openingTransactionId,
-        lastBankReportedBalancePaisa, lastBankReportedBalanceAtEpochMs, lastBankReportCapturedAtEpochMs, lastBankReportedBalanceKind,
-        lastBankReportRawEventId, institutionCode, maskedIdentifier, colorToken, iconToken, sortOrder, isArchived,
-        createdAtEpochMs, updatedAtEpochMs, deletedAtEpochMs, revision, originDeviceId,
+        id = id,
+        ledgerAccountId = ledgerAccountId,
+        name = name,
+        kind = kind,
+        providerLabel = providerLabel,
+        currencyCode = currencyCode,
+        openingBalancePaisa = openingBalancePaisa,
+        openingBalanceAsOfEpochMs = openingBalanceAsOfEpochMs,
+        openingTransactionId = openingTransactionId,
+        lastBankReportedBalancePaisa = lastBankReportedBalancePaisa,
+        lastBankReportedBalanceAtEpochMs = lastBankReportedBalanceAtEpochMs,
+        lastBankReportCapturedAtEpochMs = lastBankReportCapturedAtEpochMs,
+        lastBankReportedBalanceKind = lastBankReportedBalanceKind,
+        lastBankReportRawEventId = lastBankReportRawEventId,
+        institutionCode = institutionCode,
+        maskedIdentifier = maskedIdentifier,
+        colorToken = colorToken,
+        iconToken = iconToken,
+        sortOrder = sortOrder,
+        isArchived = isArchived,
+        createdAtEpochMs = createdAtEpochMs,
+        updatedAtEpochMs = updatedAtEpochMs,
+        deletedAtEpochMs = deletedAtEpochMs,
+        revision = revision,
+        originDeviceId = originDeviceId,
     )
 
     private fun BackupAccountDto.toEntity() = AccountEntity(
-        id, ledgerAccountId, name, kind, currencyCode, openingBalancePaisa, openingBalanceAsOfEpochMs, openingTransactionId,
-        lastBankReportedBalancePaisa, lastBankReportedBalanceAtEpochMs, lastBankReportCapturedAtEpochMs, lastBankReportedBalanceKind,
-        lastBankReportRawEventId, institutionCode, maskedIdentifier, colorToken, iconToken, sortOrder, isArchived,
-        createdAtEpochMs, updatedAtEpochMs, deletedAtEpochMs, revision, originDeviceId,
+        id = id,
+        ledgerAccountId = ledgerAccountId,
+        name = name,
+        kind = kind,
+        providerLabel = providerLabel,
+        currencyCode = currencyCode,
+        openingBalancePaisa = openingBalancePaisa,
+        openingBalanceAsOfEpochMs = openingBalanceAsOfEpochMs,
+        openingTransactionId = openingTransactionId,
+        lastBankReportedBalancePaisa = lastBankReportedBalancePaisa,
+        lastBankReportedBalanceAtEpochMs = lastBankReportedBalanceAtEpochMs,
+        lastBankReportCapturedAtEpochMs = lastBankReportCapturedAtEpochMs,
+        lastBankReportedBalanceKind = lastBankReportedBalanceKind,
+        lastBankReportRawEventId = lastBankReportRawEventId,
+        institutionCode = institutionCode,
+        maskedIdentifier = maskedIdentifier,
+        colorToken = colorToken,
+        iconToken = iconToken,
+        sortOrder = sortOrder,
+        isArchived = isArchived,
+        createdAtEpochMs = createdAtEpochMs,
+        updatedAtEpochMs = updatedAtEpochMs,
+        deletedAtEpochMs = deletedAtEpochMs,
+        revision = revision,
+        originDeviceId = originDeviceId,
     )
 
     private fun CategoryEntity.toDto() = BackupCategoryDto(
@@ -654,5 +925,107 @@ object BackupManager {
     private fun BackupSmsRuleDto.toEntity() = SmsRuleEntity(
         id, name, providerCode, enabled, priority, senderPattern, packageName, bodyRegex, transactionType,
         defaultAccountId, defaultCategoryId, defaultNote, sourceSample, createdAtEpochMs, updatedAtEpochMs,
+    )
+
+    private fun IouPlanEntity.toDto() = BackupIouPlanDto(
+        originTransactionId = originTransactionId, scheduleKind = scheduleKind, firstDueEpochDay = firstDueEpochDay,
+        intervalUnit = intervalUnit, intervalCount = intervalCount, anchorDayOfMonth = anchorDayOfMonth,
+        notes = notes, createdAtEpochMs = createdAtEpochMs, updatedAtEpochMs = updatedAtEpochMs,
+        deletedAtEpochMs = deletedAtEpochMs, revision = revision, originDeviceId = originDeviceId,
+    )
+
+    private fun BackupIouPlanDto.toEntity() = IouPlanEntity(
+        originTransactionId = originTransactionId, scheduleKind = scheduleKind, firstDueEpochDay = firstDueEpochDay,
+        intervalUnit = intervalUnit, intervalCount = intervalCount, anchorDayOfMonth = anchorDayOfMonth,
+        notes = notes, createdAtEpochMs = createdAtEpochMs, updatedAtEpochMs = updatedAtEpochMs,
+        deletedAtEpochMs = deletedAtEpochMs, revision = revision, originDeviceId = originDeviceId,
+    )
+
+    private fun IouInstallmentEntity.toDto() = BackupIouInstallmentDto(
+        originTransactionId = originTransactionId, installmentNo = installmentNo, dueEpochDay = dueEpochDay,
+        principalPaisa = principalPaisa, notes = notes,
+    )
+
+    private fun BackupIouInstallmentDto.toEntity() = IouInstallmentEntity(
+        originTransactionId = originTransactionId, installmentNo = installmentNo, dueEpochDay = dueEpochDay,
+        principalPaisa = principalPaisa, notes = notes,
+    )
+
+    private fun PersonNoteEntity.toDto() = BackupPersonNoteDto(
+        id = id, personId = personId, body = body, occurredAtEpochMs = occurredAtEpochMs,
+        transactionId = transactionId, createdAtEpochMs = createdAtEpochMs, updatedAtEpochMs = updatedAtEpochMs,
+        deletedAtEpochMs = deletedAtEpochMs, revision = revision, originDeviceId = originDeviceId,
+    )
+
+    private fun BackupPersonNoteDto.toEntity() = PersonNoteEntity(
+        id = id, personId = personId, body = body, occurredAtEpochMs = occurredAtEpochMs,
+        transactionId = transactionId, createdAtEpochMs = createdAtEpochMs, updatedAtEpochMs = updatedAtEpochMs,
+        deletedAtEpochMs = deletedAtEpochMs, revision = revision, originDeviceId = originDeviceId,
+    )
+
+    private fun BillEntity.toDto() = BackupBillDto(
+        id = id, name = name, billKind = billKind, providerLabel = providerLabel,
+        consumerReference = consumerReference, categoryId = categoryId, defaultAccountId = defaultAccountId,
+        currencyCode = currencyCode, amountMode = amountMode, fixedAmountPaisa = fixedAmountPaisa,
+        estimatedAmountPaisa = estimatedAmountPaisa, intervalUnit = intervalUnit, intervalCount = intervalCount,
+        firstDueEpochDay = firstDueEpochDay, anchorDayOfMonth = anchorDayOfMonth, endEpochDay = endEpochDay,
+        reminderDaysBefore = reminderDaysBefore, isSharedFunded = isSharedFunded,
+        defaultContributorsCsv = defaultContributorsCsv, isArchived = isArchived, notes = notes,
+        createdAtEpochMs = createdAtEpochMs, updatedAtEpochMs = updatedAtEpochMs,
+        deletedAtEpochMs = deletedAtEpochMs, revision = revision, originDeviceId = originDeviceId,
+    )
+
+    private fun BackupBillDto.toEntity() = BillEntity(
+        id = id, name = name, billKind = billKind, providerLabel = providerLabel,
+        consumerReference = consumerReference, categoryId = categoryId, defaultAccountId = defaultAccountId,
+        currencyCode = currencyCode, amountMode = amountMode, fixedAmountPaisa = fixedAmountPaisa,
+        estimatedAmountPaisa = estimatedAmountPaisa, intervalUnit = intervalUnit, intervalCount = intervalCount,
+        firstDueEpochDay = firstDueEpochDay, anchorDayOfMonth = anchorDayOfMonth, endEpochDay = endEpochDay,
+        reminderDaysBefore = reminderDaysBefore, isSharedFunded = isSharedFunded,
+        defaultContributorsCsv = defaultContributorsCsv, isArchived = isArchived, notes = notes,
+        createdAtEpochMs = createdAtEpochMs, updatedAtEpochMs = updatedAtEpochMs,
+        deletedAtEpochMs = deletedAtEpochMs, revision = revision, originDeviceId = originDeviceId,
+    )
+
+    private fun BillCycleEntity.toDto() = BackupBillCycleDto(
+        id = id, billId = billId, scheduledDueEpochDay = scheduledDueEpochDay, dueEpochDay = dueEpochDay,
+        periodStartEpochDay = periodStartEpochDay, periodEndExclusiveEpochDay = periodEndExclusiveEpochDay,
+        amountMode = amountMode, amountPaisa = amountPaisa, externalDirectPaidPaisa = externalDirectPaidPaisa,
+        currencyCode = currencyCode, categoryId = categoryId, clearingLedgerAccountId = clearingLedgerAccountId,
+        skippedAtEpochMs = skippedAtEpochMs, notes = notes, createdAtEpochMs = createdAtEpochMs,
+        updatedAtEpochMs = updatedAtEpochMs, deletedAtEpochMs = deletedAtEpochMs, revision = revision,
+        originDeviceId = originDeviceId,
+    )
+
+    private fun BackupBillCycleDto.toEntity() = BillCycleEntity(
+        id = id, billId = billId, scheduledDueEpochDay = scheduledDueEpochDay, dueEpochDay = dueEpochDay,
+        periodStartEpochDay = periodStartEpochDay, periodEndExclusiveEpochDay = periodEndExclusiveEpochDay,
+        amountMode = amountMode, amountPaisa = amountPaisa, externalDirectPaidPaisa = externalDirectPaidPaisa,
+        currencyCode = currencyCode, categoryId = categoryId, clearingLedgerAccountId = clearingLedgerAccountId,
+        skippedAtEpochMs = skippedAtEpochMs, notes = notes, createdAtEpochMs = createdAtEpochMs,
+        updatedAtEpochMs = updatedAtEpochMs, deletedAtEpochMs = deletedAtEpochMs, revision = revision,
+        originDeviceId = originDeviceId,
+    )
+
+    private fun BillShareEntity.toDto() = BackupBillShareDto(
+        id = id, cycleId = cycleId, personId = personId, expectedPaisa = expectedPaisa, notes = notes,
+        createdAtEpochMs = createdAtEpochMs, updatedAtEpochMs = updatedAtEpochMs,
+        deletedAtEpochMs = deletedAtEpochMs, revision = revision, originDeviceId = originDeviceId,
+    )
+
+    private fun BackupBillShareDto.toEntity() = BillShareEntity(
+        id = id, cycleId = cycleId, personId = personId, expectedPaisa = expectedPaisa, notes = notes,
+        createdAtEpochMs = createdAtEpochMs, updatedAtEpochMs = updatedAtEpochMs,
+        deletedAtEpochMs = deletedAtEpochMs, revision = revision, originDeviceId = originDeviceId,
+    )
+
+    private fun BillJournalLinkEntity.toDto() = BackupBillJournalLinkDto(
+        transactionId = transactionId, cycleId = cycleId, shareId = shareId, role = role,
+        operationGroupId = operationGroupId, createdAtEpochMs = createdAtEpochMs,
+    )
+
+    private fun BackupBillJournalLinkDto.toEntity() = BillJournalLinkEntity(
+        transactionId = transactionId, cycleId = cycleId, shareId = shareId, role = role,
+        operationGroupId = operationGroupId, createdAtEpochMs = createdAtEpochMs,
     )
 }

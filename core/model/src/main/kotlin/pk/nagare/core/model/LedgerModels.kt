@@ -29,6 +29,8 @@ enum class AccountKind {
     BANK,
     CARD,
     SAVINGS,
+    MOBILE_WALLET,
+    OTHER,
 }
 
 enum class TransactionType {
@@ -38,12 +40,70 @@ enum class TransactionType {
     IOU_GIVEN,
     IOU_RECEIVED,
     IOU_SETTLEMENT,
+    BILL_PAYMENT,
+    BILL_EXPENSE,
+    BILL_ADVANCE,
 }
 
 enum class EntryKind {
     BUSINESS,
     OPENING,
     ADJUSTMENT,
+    BILL_ALLOCATION,
+}
+
+enum class IouScheduleKind {
+    REGULAR,
+    CUSTOM,
+}
+
+enum class RecurrenceUnit {
+    DAY,
+    WEEK,
+    MONTH,
+}
+
+enum class BillKind {
+    ELECTRICITY,
+    GAS,
+    INTERNET,
+    RENT,
+    WATER,
+    SCHOOL_FEE,
+    MOBILE,
+    OTHER,
+}
+
+enum class BillAmountMode {
+    FIXED,
+    VARIABLE,
+}
+
+enum class BillCycleStatus {
+    UPCOMING,
+    DUE_NEEDS_AMOUNT,
+    DUE,
+    OVERDUE,
+    PARTIAL,
+    PAID,
+    SKIPPED,
+}
+
+enum class BillFundingStatus {
+    UNFUNDED,
+    PARTIALLY_FUNDED,
+    FULLY_FUNDED,
+    OVERFUNDED,
+}
+
+enum class BillJournalRole {
+    ADVANCE,
+    ADVANCE_REFUND,
+    SHARE_RECEIVABLE,
+    REIMBURSEMENT,
+    PERSONAL_EXPENSE,
+    PROVIDER_PAYMENT,
+    DIRECT_EXTERNAL_SETTLEMENT,
 }
 
 enum class LedgerState {

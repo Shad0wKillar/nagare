@@ -37,4 +37,16 @@ class KeypadMathTest {
         listOf("5", "00").forEach { expr2 = KeypadMath.appendToken(expr2, it) }
         assertEquals("500", expr2)
     }
+
+    @Test
+    fun liveDisplayPreservesExactTypedDecimalsWithoutPhantomZeros() {
+        val style = pk.nagare.core.model.NumberGroupingStyle.STANDARD
+        assertEquals("Rs.\u00A00", KeypadMath.formatLiveDisplay("", style))
+        assertEquals("Rs.\u00A00.", KeypadMath.formatLiveDisplay("0.", style))
+        assertEquals("Rs.\u00A00.4", KeypadMath.formatLiveDisplay("0.4", style))
+        assertEquals("Rs.\u00A00.47", KeypadMath.formatLiveDisplay("0.47", style))
+        assertEquals("Rs.\u00A01,250.5", KeypadMath.formatLiveDisplay("1250.5", style))
+        assertFalse(KeypadMath.evaluate("0.").hasOperator)
+        assertEquals(47L, KeypadMath.evaluate("0.47").paisa)
+    }
 }

@@ -7,21 +7,31 @@ import androidx.room.RoomDatabase
 import androidx.sqlite.db.SupportSQLiteDatabase
 import pk.nagare.core.database.dao.AccountDao
 import pk.nagare.core.database.dao.BackupDao
+import pk.nagare.core.database.dao.BillDao
 import pk.nagare.core.database.dao.CaptureDao
 import pk.nagare.core.database.dao.CategoryDao
+import pk.nagare.core.database.dao.IouPlanDao
 import pk.nagare.core.database.dao.LedgerAccountDao
 import pk.nagare.core.database.dao.PersonDao
+import pk.nagare.core.database.dao.PersonNoteDao
 import pk.nagare.core.database.dao.SyncOutboxDao
 import pk.nagare.core.database.dao.TransactionDao
 import pk.nagare.core.database.dao.VoiceJobDao
 import pk.nagare.core.database.entity.AccountBalanceObservationEntity
 import pk.nagare.core.database.entity.AccountEntity
+import pk.nagare.core.database.entity.BillCycleEntity
+import pk.nagare.core.database.entity.BillEntity
+import pk.nagare.core.database.entity.BillJournalLinkEntity
+import pk.nagare.core.database.entity.BillShareEntity
 import pk.nagare.core.database.entity.CapturedEventTransactionLinkEntity
 import pk.nagare.core.database.entity.CategoryEntity
 import pk.nagare.core.database.entity.IouAllocationEntity
+import pk.nagare.core.database.entity.IouInstallmentEntity
+import pk.nagare.core.database.entity.IouPlanEntity
 import pk.nagare.core.database.entity.LedgerAccountEntity
 import pk.nagare.core.database.entity.PendingVoiceJobEntity
 import pk.nagare.core.database.entity.PersonEntity
+import pk.nagare.core.database.entity.PersonNoteEntity
 import pk.nagare.core.database.entity.PostingEntity
 import pk.nagare.core.database.entity.RawCapturedEventEntity
 import pk.nagare.core.database.entity.SmsRuleEntity
@@ -45,6 +55,13 @@ import pk.nagare.core.database.entity.TransactionRevisionEntity
         CapturedEventTransactionLinkEntity::class,
         SyncOutboxEntity::class,
         PendingVoiceJobEntity::class,
+        IouPlanEntity::class,
+        IouInstallmentEntity::class,
+        PersonNoteEntity::class,
+        BillEntity::class,
+        BillCycleEntity::class,
+        BillShareEntity::class,
+        BillJournalLinkEntity::class,
     ],
     version = DatabaseModuleInfo.DB_VERSION,
     exportSchema = true,
@@ -59,6 +76,9 @@ abstract class NagareDatabase : RoomDatabase() {
     abstract fun syncOutboxDao(): SyncOutboxDao
     abstract fun voiceJobDao(): VoiceJobDao
     abstract fun backupDao(): BackupDao
+    abstract fun iouPlanDao(): IouPlanDao
+    abstract fun personNoteDao(): PersonNoteDao
+    abstract fun billDao(): BillDao
 
     companion object {
         private val TriggerCallback = object : Callback() {
@@ -69,7 +89,7 @@ abstract class NagareDatabase : RoomDatabase() {
 
             override fun onOpen(db: SupportSQLiteDatabase) {
                 super.onOpen(db)
-                // Re-ensure triggers exist (idempotent IF NOT EXISTS)
+                // Re-ensure triggers exist (idempotent)
                 NagareSqlTriggers.install(db)
             }
         }
@@ -80,6 +100,7 @@ abstract class NagareDatabase : RoomDatabase() {
                 NagareDatabase::class.java,
                 DatabaseModuleInfo.DB_NAME,
             )
+                .addMigrations(NagareMigrations.MIGRATION_1_2)
                 .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
                 .addCallback(TriggerCallback)
                 .build()

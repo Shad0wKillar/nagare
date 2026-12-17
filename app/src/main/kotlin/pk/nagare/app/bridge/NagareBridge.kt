@@ -1,9 +1,11 @@
 package pk.nagare.app.bridge
 
 import android.content.Context
+import android.database.sqlite.SQLiteException
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import androidx.lifecycle.LiveData
 import androidx.lifecycle.asLiveData
 import kotlinx.coroutines.CancellationException
@@ -11,6 +13,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.SerializationException
+import java.io.IOException
 import pk.nagare.app.app.AppContainer
 import pk.nagare.app.data.CloudBackupConfig
 import pk.nagare.app.data.ThemeMode
@@ -31,6 +35,8 @@ import pk.nagare.app.platform.sms.SmsInboxBackfillScanner
 import pk.nagare.core.sync.NagareBackupCrypto
 import pk.nagare.core.database.dao.AccountLedgerEntryRow
 import pk.nagare.core.database.dao.AccountWithBalanceRow
+import pk.nagare.core.database.dao.BillCycleSummaryRow
+import pk.nagare.core.database.dao.BillShareDetailRow
 import pk.nagare.core.database.dao.CategoryTotalRow
 import pk.nagare.core.database.dao.FlowBucketRow
 import pk.nagare.core.database.dao.MerchantTotalRow
@@ -39,14 +45,21 @@ import pk.nagare.core.database.dao.PeriodFlowTotalsRow
 import pk.nagare.core.database.dao.PersonBalanceRow
 import pk.nagare.core.database.dao.PersonPeriodSummaryRow
 import pk.nagare.core.database.dao.TransactionSummaryRow
+import pk.nagare.core.database.entity.BillEntity
 import pk.nagare.core.database.entity.CategoryEntity
+import pk.nagare.core.database.entity.IouInstallmentEntity
+import pk.nagare.core.database.entity.IouPlanEntity
 import pk.nagare.core.database.entity.PersonEntity
+import pk.nagare.core.database.entity.PersonNoteEntity
 import pk.nagare.core.database.entity.SmsRuleEntity
 import pk.nagare.core.model.AccountKind
+import pk.nagare.core.model.BillAmountMode
+import pk.nagare.core.model.BillKind
 import pk.nagare.core.model.BookClass
 import pk.nagare.core.model.CaptureSource
 import pk.nagare.core.model.FeeTreatment
 import pk.nagare.core.model.NumberGroupingStyle
+import pk.nagare.core.model.RecurrenceUnit
 import pk.nagare.core.model.TransactionSource
 import pk.nagare.core.model.TransactionType
 import pk.nagare.core.model.UlidGenerator
@@ -89,11 +102,43 @@ class NagareBridge(private val container: AppContainer) {
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
-                val msg = t.message?.takeIf { it.isNotBlank() } ?: t::class.java.simpleName
+                Log.e("NagareBridge", "Async ledger/cloud operation failed", t)
+                val msg = mapErrorForUser(t)
                 if (onError != null) {
                     mainHandler.post { onError.onError(msg) }
                 }
             }
+        }
+    }
+
+    private fun mapErrorForUser(t: Throwable): String {
+        val raw = t.message?.trim().orEmpty()
+        return when (t) {
+            is SQLiteException -> "Couldn't save that change. Please check your entries and try again."
+            is SerializationException -> "That backup file isn't readable. Make sure you picked the right file."
+            is IOException -> {
+                if (raw.contains("ENOSPC", ignoreCase = true) || raw.contains("No space", ignoreCase = true)) {
+                    "Your phone storage is full. Free up some space and try again."
+                } else {
+                    "Couldn't read or save right now. Please try again."
+                }
+            }
+            is IllegalArgumentException, is IllegalStateException -> {
+                if (raw.contains("Backup", ignoreCase = true) || raw.contains("snapshot", ignoreCase = true) ||
+                    raw.contains("Duplicate ", ignoreCase = true) || raw.contains("dangling", ignoreCase = true) ||
+                    raw.contains("posting", ignoreCase = true) || raw.contains("ledgerAccountId", ignoreCase = true) ||
+                    raw.contains("unbalanced", ignoreCase = true)
+                ) {
+                    "This backup couldn't be read. Please choose another backup."
+                } else if (raw.isEmpty() || raw.contains("SQL", ignoreCase = true) || raw.contains("schema", ignoreCase = true) ||
+                    raw.contains("Check failed", ignoreCase = true)
+                ) {
+                    "Couldn't complete that action. Please check your entries and try again."
+                } else {
+                    raw
+                }
+            }
+            else -> "Something went wrong. Please try again."
         }
     }
 
@@ -113,7 +158,10 @@ class NagareBridge(private val container: AppContainer) {
         repo.observeTotalLiquidPaisa().asLiveData()
 
     fun observeAccountsWithBalances(): LiveData<List<AccountWithBalanceRow>> =
-        repo.observeAccountsWithBalances().asLiveData()
+        repo.observeAccountsWithBalances(false).asLiveData()
+
+    fun observeAccountsWithBalances(includeArchived: Boolean): LiveData<List<AccountWithBalanceRow>> =
+        repo.observeAccountsWithBalances(includeArchived).asLiveData()
 
     fun observeActiveCategories(): LiveData<List<CategoryEntity>> =
         repo.observeActiveCategories().asLiveData()
@@ -178,12 +226,41 @@ class NagareBridge(private val container: AppContainer) {
     ): LiveData<List<PersonPeriodSummaryRow>> =
         repo.observeTopPeople(startEpochMs, endExclusiveEpochMs, accountId, limit).asLiveData()
 
+    fun observeTransactionSummaryById(transactionId: String): LiveData<TransactionSummaryRow?> =
+        repo.observeTransactionSummaryById(transactionId).asLiveData()
+
     fun observeTransactions(
         accountId: String?,
         type: String?,
         categoryId: String?,
         personId: String?,
         needsNoteOnly: Boolean,
+        startEpochMs: Long?,
+        endExclusiveEpochMs: Long?,
+        searchQuery: String?,
+        limit: Int,
+    ): LiveData<List<TransactionSummaryRow>> = observeTransactionsExtended(
+        accountId = accountId,
+        type = type,
+        categoryId = categoryId,
+        personId = personId,
+        needsNoteOnly = needsNoteOnly,
+        includeAdjustments = false,
+        includeInternalAllocations = false,
+        startEpochMs = startEpochMs,
+        endExclusiveEpochMs = endExclusiveEpochMs,
+        searchQuery = searchQuery,
+        limit = limit,
+    )
+
+    fun observeTransactionsExtended(
+        accountId: String?,
+        type: String?,
+        categoryId: String?,
+        personId: String?,
+        needsNoteOnly: Boolean,
+        includeAdjustments: Boolean,
+        includeInternalAllocations: Boolean,
         startEpochMs: Long?,
         endExclusiveEpochMs: Long?,
         searchQuery: String?,
@@ -195,12 +272,51 @@ class NagareBridge(private val container: AppContainer) {
             categoryId = categoryId,
             personId = personId,
             needsNoteOnly = needsNoteOnly,
-            includeAdjustments = false,
+            includeAdjustments = includeAdjustments,
+            includeInternalAllocations = includeInternalAllocations,
             startEpochMs = startEpochMs,
             endExclusiveEpochMs = endExclusiveEpochMs,
             searchQuery = searchQuery,
             limit = limit,
         ).asLiveData()
+
+    fun observePersonNotes(personId: String): LiveData<List<PersonNoteEntity>> =
+        repo.observePersonNotes(personId).asLiveData()
+
+    fun observeInstallmentsForPerson(personId: String): LiveData<List<IouInstallmentEntity>> =
+        repo.observeInstallmentsForPerson(personId).asLiveData()
+
+    fun observePlansForPerson(personId: String): LiveData<List<IouPlanEntity>> =
+        repo.observePlansForPerson(personId).asLiveData()
+
+    fun observePlanByOrigin(originTransactionId: String): LiveData<IouPlanEntity?> =
+        repo.observePlanByOrigin(originTransactionId).asLiveData()
+
+    fun observeInstallmentsForOrigin(originTransactionId: String): LiveData<List<IouInstallmentEntity>> =
+        repo.observeInstallmentsForOrigin(originTransactionId).asLiveData()
+
+    fun observeBills(includeArchived: Boolean): LiveData<List<BillEntity>> =
+        repo.observeBills(includeArchived).asLiveData()
+
+    fun observeBillCycles(
+        billId: String?,
+        cycleId: String?,
+        startEpochDay: Long?,
+        endExclusiveEpochDay: Long?,
+        includeArchived: Boolean,
+    ): LiveData<List<BillCycleSummaryRow>> =
+        repo.observeBillCycles(billId, cycleId, startEpochDay, endExclusiveEpochDay, includeArchived).asLiveData()
+
+    fun observeBillShares(cycleId: String): LiveData<List<BillShareDetailRow>> =
+        repo.observeBillShares(cycleId).asLiveData()
+
+    fun loadRawSmsBody(rawMessageId: String, onSuccess: ResultCallback<String?>) {
+        runAsync({ db.captureDao().findById(rawMessageId)?.rawBody }, onSuccess, null)
+    }
+
+    fun ensureBillCyclesAsync() {
+        runAsync({ repo.ensureBillCycles() }, null, null)
+    }
 
     fun observeAccountBalanceBefore(ledgerAccountId: String, beforeEpochMs: Long): LiveData<Long> =
         repo.observeAccountBalanceBefore(ledgerAccountId, beforeEpochMs).asLiveData()
@@ -419,9 +535,264 @@ class NagareBridge(private val container: AppContainer) {
         runAsync({ repo.restoreTransaction(transactionId) }, onSuccess, onError)
     }
 
+    fun recordOutflowWithDate(
+        accountId: String,
+        amountPaisa: Long,
+        feePaisa: Long,
+        categoryId: String?,
+        note: String?,
+        occurredAtEpochMs: Long,
+        commandId: String,
+        onSuccess: ResultCallback<String>,
+        onError: ErrorCallback,
+    ) {
+        runAsync(
+            {
+                repo.recordOutflow(
+                    accountId = accountId,
+                    amountPaisa = amountPaisa,
+                    feePaisa = feePaisa,
+                    categoryId = categoryId,
+                    note = note,
+                    source = TransactionSource.MANUAL,
+                    occurredAtEpochMs = occurredAtEpochMs,
+                    commandId = commandId,
+                )
+            },
+            onSuccess,
+            onError,
+        )
+    }
+
+    fun recordInflowWithDate(
+        accountId: String,
+        amountPaisa: Long,
+        feePaisa: Long,
+        categoryId: String?,
+        note: String?,
+        occurredAtEpochMs: Long,
+        commandId: String,
+        onSuccess: ResultCallback<String>,
+        onError: ErrorCallback,
+    ) {
+        runAsync(
+            {
+                repo.recordInflow(
+                    accountId = accountId,
+                    amountPaisa = amountPaisa,
+                    feePaisa = feePaisa,
+                    feeTreatment = if (feePaisa > 0L) FeeTreatment.WITHHELD_FROM_DESTINATION else FeeTreatment.NONE,
+                    categoryId = categoryId,
+                    note = note,
+                    source = TransactionSource.MANUAL,
+                    occurredAtEpochMs = occurredAtEpochMs,
+                    commandId = commandId,
+                )
+            },
+            onSuccess,
+            onError,
+        )
+    }
+
+    fun recordTransferWithDate(
+        fromAccountId: String,
+        toAccountId: String,
+        amountPaisa: Long,
+        feePaisa: Long,
+        note: String?,
+        occurredAtEpochMs: Long,
+        commandId: String,
+        onSuccess: ResultCallback<String>,
+        onError: ErrorCallback,
+    ) {
+        runAsync(
+            {
+                repo.recordTransfer(
+                    fromAccountId = fromAccountId,
+                    toAccountId = toAccountId,
+                    amountPaisa = amountPaisa,
+                    feePaisa = feePaisa,
+                    note = note,
+                    source = TransactionSource.MANUAL,
+                    occurredAtEpochMs = occurredAtEpochMs,
+                    commandId = commandId,
+                )
+            },
+            onSuccess,
+            onError,
+        )
+    }
+
+    fun recordIouWithPlan(
+        accountId: String?,
+        existingPersonId: String?,
+        newPersonName: String?,
+        lentByMe: Boolean,
+        nonCashExpense: Boolean,
+        categoryId: String?,
+        amountPaisa: Long,
+        feePaisa: Long,
+        note: String?,
+        installmentCount: Int?,
+        intervalUnit: RecurrenceUnit,
+        intervalCount: Int,
+        firstDueEpochDay: Long?,
+        occurredAtEpochMs: Long,
+        commandId: String,
+        onSuccess: ResultCallback<String>,
+        onError: ErrorCallback,
+    ) {
+        runAsync(
+            {
+                val personId = existingPersonId ?: repo.getOrCreatePerson(newPersonName!!.trim())
+                repo.recordIouWithPlan(
+                    accountId = accountId,
+                    personId = personId,
+                    amountPaisa = amountPaisa,
+                    theyOweMe = lentByMe,
+                    nonCashExpense = nonCashExpense,
+                    categoryId = categoryId,
+                    feePaisa = feePaisa,
+                    note = note,
+                    installmentCount = installmentCount,
+                    intervalUnit = intervalUnit,
+                    intervalCount = intervalCount,
+                    firstDueEpochDay = firstDueEpochDay,
+                    occurredAtEpochMs = occurredAtEpochMs,
+                    commandId = commandId,
+                )
+            },
+            onSuccess,
+            onError,
+        )
+    }
+
+    fun recordIouSettlementTargeted(
+        accountId: String?,
+        personId: String,
+        receivingRepayment: Boolean,
+        targetOriginTransactionId: String?,
+        offsetWithExpense: Boolean,
+        categoryId: String?,
+        amountPaisa: Long,
+        feePaisa: Long,
+        note: String?,
+        occurredAtEpochMs: Long,
+        commandId: String,
+        onSuccess: ResultCallback<String>,
+        onError: ErrorCallback,
+    ) {
+        runAsync(
+            {
+                repo.recordIouSettlementTargeted(
+                    accountId = accountId,
+                    personId = personId,
+                    amountPaisa = amountPaisa,
+                    receivingRepayment = receivingRepayment,
+                    targetOriginTransactionId = targetOriginTransactionId,
+                    offsetWithExpense = offsetWithExpense,
+                    categoryId = categoryId,
+                    feePaisa = feePaisa,
+                    note = note,
+                    occurredAtEpochMs = occurredAtEpochMs,
+                    commandId = commandId,
+                )
+            },
+            onSuccess,
+            onError,
+        )
+    }
+
+    fun offsetOpposingIous(
+        personId: String,
+        amountPaisa: Long,
+        note: String?,
+        commandId: String,
+        onSuccess: ResultCallback<String>,
+        onError: ErrorCallback,
+    ) {
+        runAsync(
+            { repo.offsetOpposingIous(personId, amountPaisa, note, commandId = commandId) },
+            onSuccess,
+            onError,
+        )
+    }
+
+    fun editTransaction(
+        transactionId: String,
+        amountPaisa: Long,
+        feePaisa: Long,
+        accountId: String?,
+        counterAccountId: String?,
+        categoryId: String?,
+        note: String?,
+        occurredAtEpochMs: Long,
+        onSuccess: ResultCallback<Unit>,
+        onError: ErrorCallback,
+    ) {
+        runAsync(
+            {
+                repo.editTransaction(
+                    transactionId = transactionId,
+                    amountPaisa = amountPaisa,
+                    feePaisa = feePaisa,
+                    accountId = accountId,
+                    counterAccountId = counterAccountId,
+                    categoryId = categoryId,
+                    note = note,
+                    occurredAtEpochMs = occurredAtEpochMs,
+                )
+            },
+            onSuccess,
+            onError,
+        )
+    }
+
+    fun updatePerson(
+        personId: String,
+        displayName: String,
+        phone: String?,
+        notes: String?,
+        onSuccess: ResultCallback<Unit>,
+        onError: ErrorCallback,
+    ) {
+        runAsync({ repo.updatePerson(personId, displayName, phone, notes) }, onSuccess, onError)
+    }
+
+    fun addPersonNote(
+        personId: String,
+        body: String,
+        onSuccess: ResultCallback<String>,
+        onError: ErrorCallback,
+    ) {
+        runAsync({ repo.addPersonNote(personId, body) }, onSuccess, onError)
+    }
+
+    fun deletePersonNote(
+        noteId: String,
+        onSuccess: ResultCallback<Unit>,
+        onError: ErrorCallback,
+    ) {
+        runAsync({ repo.deletePersonNote(noteId) }, onSuccess, onError)
+    }
+
     fun createAccount(
         name: String,
         kind: AccountKind,
+        openingBalancePaisa: Long,
+        institutionCode: String?,
+        maskedIdentifier: String?,
+        colorToken: String,
+        onSuccess: ResultCallback<String>,
+        onError: ErrorCallback,
+    ) {
+        createAccountFull(name, kind, null, openingBalancePaisa, institutionCode, maskedIdentifier, colorToken, onSuccess, onError)
+    }
+
+    fun createAccountFull(
+        name: String,
+        kind: AccountKind,
+        providerLabel: String?,
         openingBalancePaisa: Long,
         institutionCode: String?,
         maskedIdentifier: String?,
@@ -435,6 +806,7 @@ class NagareBridge(private val container: AppContainer) {
                     name = name,
                     kind = kind,
                     openingBalancePaisa = openingBalancePaisa,
+                    providerLabel = providerLabel,
                     institutionCode = institutionCode,
                     maskedIdentifier = maskedIdentifier,
                     colorToken = colorToken,
@@ -461,12 +833,233 @@ class NagareBridge(private val container: AppContainer) {
                     maskedIdentifier = maskedIdentifier,
                 )
                 if (targetBalancePaisa != null) {
-                    repo.reconcileAccountBalance(accountId, targetBalancePaisa, note = "Balance reconciliation")
+                    repo.reconcileAccountBalance(accountId, targetBalancePaisa, note = "Balance adjusted")
                 }
             },
             onSuccess,
             onError,
         )
+    }
+
+    fun updateAccountFull(
+        accountId: String,
+        newName: String,
+        kind: AccountKind,
+        providerLabel: String?,
+        institutionCode: String?,
+        maskedIdentifier: String?,
+        colorToken: String,
+        targetCurrentBalancePaisa: Long?,
+        newOpeningBalancePaisa: Long?,
+        onSuccess: ResultCallback<Unit>,
+        onError: ErrorCallback,
+    ) {
+        runAsync(
+            {
+                repo.updateAccount(
+                    accountId = accountId,
+                    name = newName,
+                    kind = kind,
+                    providerLabel = providerLabel,
+                    updateProviderLabel = true,
+                    institutionCode = institutionCode,
+                    updateInstitutionCode = true,
+                    maskedIdentifier = maskedIdentifier,
+                    colorToken = colorToken,
+                )
+                if (newOpeningBalancePaisa != null) {
+                    repo.editOpeningBalance(accountId, newOpeningBalancePaisa)
+                } else if (targetCurrentBalancePaisa != null) {
+                    repo.reconcileAccountBalance(accountId, targetCurrentBalancePaisa, note = "Balance adjusted")
+                }
+            },
+            onSuccess,
+            onError,
+        )
+    }
+
+    // ==================== BILLS COMMANDS ====================
+
+    fun saveBill(
+        billId: String?,
+        name: String,
+        billKind: BillKind,
+        amountMode: BillAmountMode,
+        fixedAmountPaisa: Long?,
+        estimatedAmountPaisa: Long?,
+        categoryId: String,
+        defaultAccountId: String?,
+        intervalUnit: RecurrenceUnit,
+        intervalCount: Int,
+        firstDueEpochDay: Long,
+        anchorDayOfMonth: Int?,
+        reminderDaysBefore: Int,
+        isSharedFunded: Boolean,
+        defaultContributorsCsv: String?,
+        notes: String?,
+        onSuccess: ResultCallback<String>,
+        onError: ErrorCallback,
+    ) {
+        runAsync(
+            {
+                repo.saveBill(
+                    billId = billId,
+                    name = name,
+                    billKind = billKind,
+                    amountMode = amountMode,
+                    fixedAmountPaisa = fixedAmountPaisa,
+                    estimatedAmountPaisa = estimatedAmountPaisa,
+                    categoryId = categoryId,
+                    defaultAccountId = defaultAccountId,
+                    intervalUnit = intervalUnit,
+                    intervalCount = intervalCount,
+                    firstDueEpochDay = firstDueEpochDay,
+                    anchorDayOfMonth = anchorDayOfMonth,
+                    reminderDaysBefore = reminderDaysBefore,
+                    isSharedFunded = isSharedFunded,
+                    defaultContributorsCsv = defaultContributorsCsv,
+                    notes = notes,
+                )
+            },
+            onSuccess,
+            onError,
+        )
+    }
+
+    fun setBillArchived(
+        billId: String,
+        archived: Boolean,
+        onSuccess: ResultCallback<Unit>,
+        onError: ErrorCallback,
+    ) {
+        runAsync({ repo.setBillArchived(billId, archived) }, onSuccess, onError)
+    }
+
+    fun enterBillAmount(
+        cycleId: String,
+        amountPaisa: Long,
+        note: String?,
+        onSuccess: ResultCallback<Unit>,
+        onError: ErrorCallback,
+    ) {
+        runAsync({ repo.enterBillAmount(cycleId, amountPaisa, note) }, onSuccess, onError)
+    }
+
+    fun recordBillContribution(
+        cycleId: String,
+        personNameOrId: String,
+        isExistingPersonId: Boolean,
+        accountId: String,
+        amountPaisa: Long,
+        note: String?,
+        commandId: String,
+        onSuccess: ResultCallback<String>,
+        onError: ErrorCallback,
+    ) {
+        runAsync(
+            {
+                repo.recordBillContribution(
+                    cycleId = cycleId,
+                    personNameOrId = personNameOrId,
+                    isExistingPersonId = isExistingPersonId,
+                    accountId = accountId,
+                    amountPaisa = amountPaisa,
+                    note = note,
+                    commandId = commandId,
+                )
+            },
+            onSuccess,
+            onError,
+        )
+    }
+
+    fun refundBillSurplus(
+        cycleId: String,
+        personId: String?,
+        accountId: String,
+        amountPaisa: Long,
+        note: String?,
+        commandId: String,
+        onSuccess: ResultCallback<String>,
+        onError: ErrorCallback,
+    ) {
+        runAsync(
+            {
+                repo.refundBillSurplus(
+                    cycleId = cycleId,
+                    personId = personId,
+                    accountId = accountId,
+                    amountPaisa = amountPaisa,
+                    note = note,
+                    commandId = commandId,
+                )
+            },
+            onSuccess,
+            onError,
+        )
+    }
+
+    fun payBillCycle(
+        cycleId: String,
+        accountId: String,
+        payAmountPaisa: Long,
+        feePaisa: Long,
+        note: String?,
+        occurredAtEpochMs: Long,
+        commandId: String,
+        onSuccess: ResultCallback<String>,
+        onError: ErrorCallback,
+    ) {
+        runAsync(
+            {
+                repo.payBillCycle(
+                    cycleId = cycleId,
+                    accountId = accountId,
+                    payAmountPaisa = payAmountPaisa,
+                    feePaisa = feePaisa,
+                    note = note,
+                    occurredAtEpochMs = occurredAtEpochMs,
+                    commandId = commandId,
+                )
+            },
+            onSuccess,
+            onError,
+        )
+    }
+
+    fun markBillExternallySettled(
+        cycleId: String,
+        payerNameOrId: String?,
+        isExistingPersonId: Boolean,
+        userSharePaisa: Long,
+        note: String?,
+        commandId: String,
+        onSuccess: ResultCallback<Unit>,
+        onError: ErrorCallback,
+    ) {
+        runAsync(
+            {
+                repo.markBillExternallySettled(
+                    cycleId = cycleId,
+                    payerNameOrId = payerNameOrId,
+                    isExistingPersonId = isExistingPersonId,
+                    userSharePaisa = userSharePaisa,
+                    note = note,
+                    commandId = commandId,
+                )
+            },
+            onSuccess,
+            onError,
+        )
+    }
+
+    fun skipBillCycle(
+        cycleId: String,
+        skipped: Boolean,
+        onSuccess: ResultCallback<Unit>,
+        onError: ErrorCallback,
+    ) {
+        runAsync({ repo.skipBillCycle(cycleId, skipped) }, onSuccess, onError)
     }
 
     fun setAccountArchived(

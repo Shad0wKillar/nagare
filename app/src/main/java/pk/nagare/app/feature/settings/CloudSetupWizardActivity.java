@@ -220,15 +220,13 @@ public final class CloudSetupWizardActivity extends AppCompatActivity {
         binding.layoutWorker.setVisibility(isDirectR2 ? View.GONE : View.VISIBLE);
         if (isDirectR2) {
             binding.tvModeDisclosure.setText(
-                    "Zero-knowledge AES-256-GCM encryption runs on your phone before upload; Cloudflare only stores ciphertext.\n\n"
-                            + "Billing disclosure: Cloudflare requires a payment method on file to activate R2, even though the monthly free tier includes 10 GB Standard storage, 1M Class A ops, 10M Class B ops, and $0 egress. "
-                            + "Direct R2 mode enforces conservative per-device client safeguards (500 MB Nagare prefix cap, 15 snapshots, 5% monthly device op cap) — not an account-wide server circuit breaker. Overages beyond Cloudflare's free tier are usage-billed. Local JSON backup is always 100% free and account-free."
+                    "Backups are locked with your password on this phone before upload — your cloud provider only sees locked files.\n\n"
+                            + "Note: Cloudflare asks for a payment method to activate storage, even though its monthly free allowance easily covers personal backups. File backups in Settings are always 100% free and need no account."
             );
         } else {
             binding.tvModeDisclosure.setText(
-                    "Connect your own self-hosted Nagare Cloudflare Sync Worker (cloud/cloudflare-worker/). "
-                            + "The Worker enforces hard server-side 5% free-tier circuit breakers on all Worker-routed traffic.\n\n"
-                            + "Billing disclosure: Cloudflare requires a payment method on file to activate R2. Worker caps govern traffic through that Worker only, not other buckets or dashboard operations on your account. Local JSON backup is always 100% free and account-free."
+                    "Connect your own backup server.\n\n"
+                            + "File backups in Settings are always 100% free and need no account."
             );
         }
     }
@@ -239,15 +237,15 @@ public final class CloudSetupWizardActivity extends AppCompatActivity {
         boolean vaultConnected = cfg.isEndpointConfigured();
         if (hasValidKey && !hasPendingRecoveryAck) {
             binding.tvPassphraseStepSummary.setText(
-                    "Encryption key ready! Your existing Sync Passphrase and 52-char Recovery Key are preserved across Cloudflare vault changes."
+                    "Backup password ready. Your existing backup password and recovery code stay active when you change storage."
             );
             binding.layoutPassphraseInputs.setVisibility(View.GONE);
             binding.btnWizardDone.setVisibility(vaultConnected ? View.VISIBLE : View.GONE);
         } else {
             binding.tvPassphraseStepSummary.setText(
                     cfg.getKeyNeedsReentry()
-                            ? "Your device Keystore was reset. Re-enter your Sync Passphrase below to re-enable encrypted backups."
-                            : "Zero-knowledge encryption: your passphrase never leaves this device. Save the generated 52-char Recovery Key offline so you can always restore on a new phone."
+                            ? "Please re-enter your backup password below to turn backups back on."
+                            : "Your password never leaves this phone. Save the recovery code shown next in a safe place so you can always restore on a new phone."
             );
             binding.layoutPassphraseInputs.setVisibility(hasPendingRecoveryAck ? View.GONE : View.VISIBLE);
             binding.btnWizardDone.setVisibility(View.GONE);
@@ -272,7 +270,7 @@ public final class CloudSetupWizardActivity extends AppCompatActivity {
         String secretKey = binding.etR2SecretAccessKey.getText().toString().trim();
 
         if (endpoint.isEmpty() || bucket.isEmpty() || accessKeyId.isEmpty() || secretKey.isEmpty()) {
-            showMsg("Fill in Endpoint/Account ID, Bucket Name, Access Key ID, and Secret Access Key");
+            showMsg("Fill in storage address, bucket name, access key ID, and secret access key");
             return;
         }
 
@@ -285,7 +283,7 @@ public final class CloudSetupWizardActivity extends AppCompatActivity {
         String token = binding.etWorkerToken.getText().toString().trim();
 
         if (workerUrl.isEmpty() || token.isEmpty()) {
-            showMsg("Enter both your Worker HTTPS URL and Sync API Token");
+            showMsg("Enter both your server address and access token");
             return;
         }
 
@@ -298,11 +296,11 @@ public final class CloudSetupWizardActivity extends AppCompatActivity {
         String p2 = binding.etWizardPassConfirm.getText().toString();
 
         if (p1.length() < 8) {
-            showMsg("Passphrase must be at least 8 characters");
+            showMsg("Password must be at least 8 characters");
             return;
         }
         if (!p1.equals(p2)) {
-            showMsg("Passphrases do not match");
+            showMsg("Passwords do not match");
             return;
         }
 
@@ -317,17 +315,17 @@ public final class CloudSetupWizardActivity extends AppCompatActivity {
             activeDialog.dismiss();
         }
         AlertDialog dialog = new MaterialAlertDialogBuilder(this)
-                .setTitle("Save Your 256-Bit Recovery Key")
-                .setMessage("Your encryption key is ready! Save this Recovery Key in a safe offline place (password manager or paper). It lets you restore cloud backups on a new phone even if you forget your passphrase:\n\n" + recoveryKey)
+                .setTitle("Save Your Recovery Code")
+                .setMessage("Your backup password is set! Save this recovery code in a safe place (password manager or paper). It lets you unlock your backups on a new phone even if you forget your password:\n\n" + recoveryKey)
                 .setCancelable(false)
-                .setNeutralButton("Copy Key", null)
+                .setNeutralButton("Copy code", null)
                 .setPositiveButton("I Saved It", (d, w) -> {
                     viewModel.acknowledgeRecoveryKey();
                     if (!isUiAlive()) return;
                     if (currentConfig.isEndpointConfigured()) {
                         finish();
                     } else {
-                        showMsg("Encryption key saved. Connect your Cloudflare vault above to finish setup.");
+                        showMsg("Backup password saved. Connect your cloud storage above to finish setup.");
                     }
                 })
                 .create();
@@ -351,16 +349,16 @@ public final class CloudSetupWizardActivity extends AppCompatActivity {
                 if (!isUiAlive()) return;
                 ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
                 if (cm != null) {
-                    ClipData clip = ClipData.newPlainText("Nagare Recovery Key", recoveryKey);
+                    ClipData clip = ClipData.newPlainText("Nagare Recovery Code", recoveryKey);
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                         PersistableBundle extras = new PersistableBundle();
                         extras.putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true);
                         clip.getDescription().setExtras(extras);
                         cm.setPrimaryClip(clip);
-                        Toast.makeText(this, "Recovery Key copied (marked sensitive)", Toast.LENGTH_SHORT).show();
+                        Toast.makeText(this, "Recovery code copied", Toast.LENGTH_SHORT).show();
                     } else {
                         cm.setPrimaryClip(clip);
-                        Toast.makeText(this, "Recovery Key copied — clear clipboard after saving", Toast.LENGTH_LONG).show();
+                        Toast.makeText(this, "Recovery code copied — clear clipboard after saving", Toast.LENGTH_LONG).show();
                     }
                 }
             });

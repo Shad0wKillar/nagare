@@ -61,6 +61,7 @@ class AppContainer(context: Context) {
     init {
         appScope.launch(Dispatchers.IO) {
             ledgerRepository.ensureSeeded()
+            runCatching { ledgerRepository.ensureBillCycles() }
             _isSeeded.value = true
             // Sweep any raw SMS/notification events that arrived before process death
             runCatching { captureIngestionService.processPendingQueue() }

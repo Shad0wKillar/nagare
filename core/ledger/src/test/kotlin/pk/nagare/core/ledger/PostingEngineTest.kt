@@ -105,4 +105,48 @@ class PostingEngineTest {
             )
         }
     }
+
+    @Test
+    fun sharedElectricityBillWithLandlordAdvanceAndRenterReimbursementBalancesZeroClearing() {
+        // Electricity bill = Rs. 10,000. My share = Rs. 4,000. Landlord gives Rs. 3,000 advance.
+        // Renters owe Rs. 3,000 and reimburse Cash later.
+        val all = mutableListOf<PostingLine>()
+        all += PostingEngine.forOpeningBalance("bank", BookClass.ASSET, 2_000_000L, system)
+        all += PostingEngine.forBillAdvance("bank", "elec_dec_clearing", 300_000L)
+        all += PostingEngine.forBillProviderPayment("bank", "elec_dec_clearing", 1_000_000L, feePaisa = 0L, system = system)
+        all += PostingEngine.forBillExpenseRecognition("elec_dec_clearing", 400_000L, "cat_bills", system)
+        all += PostingEngine.forBillShareReceivable("elec_dec_clearing", "renters_rec", 300_000L)
+        all += PostingEngine.forIouSettlement("cash", "renters_rec", 300_000L, receivingRepayment = true, system = system)
+
+        assertEquals(0L, all.sumOf { it.signedPaisa })
+        // Clearing finishes at exact 0
+        assertEquals(0L, all.filter { it.ledgerAccountId == "elec_dec_clearing" }.sumOf { it.signedPaisa })
+        // Only personal share (Rs. 4,000) hits expense; zero fake income
+        assertEquals(400_000L, all.filter { it.ledgerAccountId == system.expenseLedgerId }.sumOf { it.signedPaisa })
+        assertEquals(0L, all.filter { it.ledgerAccountId == system.incomeLedgerId }.sumOf { it.signedPaisa })
+        // Net liquid cash movement = -Rs. 4,000 (started 20,000 -> bank 13,000 + cash 3,000 = 16,000)
+        val bankBal = all.filter { it.ledgerAccountId == "bank" }.sumOf { it.signedPaisa }
+        val cashBal = all.filter { it.ledgerAccountId == "cash" }.sumOf { it.signedPaisa }
+        assertEquals(1_300_000L, bankBal)
+        assertEquals(300_000L, cashBal)
+        assertEquals(0L, all.filter { it.ledgerAccountId == "renters_rec" }.sumOf { it.signedPaisa })
+    }
+
+    @Test
+    fun nonCashExpenseIouAndOpposingOffsetStayBalanced() {
+        val all = mutableListOf<PostingLine>()
+        // Ali pays Rs. 3,000 groceries for me -> my expense +3,000, Ali payable -3,000
+        all += PostingEngine.forExpenseFundedByPerson("ali_pay", 300_000L, "cat_groceries", system)
+        // I lend Ali Rs. 5,000 from cash -> Ali receivable +5,000, cash -5,000
+        all += PostingEngine.forIouGiven("cash", "ali_rec", 500_000L, 0L, system)
+        // Offset Rs. 3,000 opposing balances -> Ali payable 0, Ali receivable +2,000
+        all += PostingEngine.forOpposingIouOffset("ali_pay", "ali_rec", 300_000L)
+        // Ali pays my Rs. 2,000 internet bill to settle remaining receivable
+        all += PostingEngine.forReceivableSettledByExpense("ali_rec", 200_000L, "cat_mobile", system)
+
+        assertEquals(0L, all.sumOf { it.signedPaisa })
+        assertEquals(0L, all.filter { it.ledgerAccountId == "ali_pay" }.sumOf { it.signedPaisa })
+        assertEquals(0L, all.filter { it.ledgerAccountId == "ali_rec" }.sumOf { it.signedPaisa })
+        assertEquals(500_000L, all.filter { it.ledgerAccountId == system.expenseLedgerId }.sumOf { it.signedPaisa })
+    }
 }

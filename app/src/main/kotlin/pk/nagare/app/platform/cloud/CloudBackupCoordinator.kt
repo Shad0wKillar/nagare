@@ -425,7 +425,7 @@ class CloudBackupCoordinator(
                         is SecretUnwrapResult.NotConfigured -> {
                             return@withContext CloudRestoreFetchOutcome.NeedsPassphrase(
                                 backupId = backup.id,
-                                reason = "Enter your Sync Passphrase or 52-char Recovery Key to decrypt this backup",
+                                reason = "Enter your backup password or recovery code to unlock this backup",
                             )
                         }
                         is SecretUnwrapResult.KeyInvalidated -> {
@@ -443,22 +443,24 @@ class CloudBackupCoordinator(
         } catch (e: NagareCryptoException.DecryptionFailed) {
             return@withContext CloudRestoreFetchOutcome.NeedsPassphrase(
                 backupId = backup.id,
-                reason = "Wrong passphrase/recovery key or snapshot was encrypted with an older passphrase",
+                reason = "Wrong password or recovery code, or this backup uses an earlier password",
             )
         } catch (e: NagareCryptoException.InvalidRecoveryKey) {
             return@withContext CloudRestoreFetchOutcome.NeedsPassphrase(
                 backupId = backup.id,
-                reason = e.message ?: "Invalid Recovery Key format; check all 52 characters and try again",
+                reason = "That recovery code doesn't look right. Double-check all characters and try again.",
             )
         } catch (e: NagareCryptoException) {
-            return@withContext CloudRestoreFetchOutcome.Failed(e.message ?: "Backup decryption failed")
+            android.util.Log.e("CloudBackup", "Backup decryption failed", e)
+            return@withContext CloudRestoreFetchOutcome.Failed("Couldn't unlock this backup. Please check your password and try again.")
         }
 
         try {
             val preview = BackupManager.parseAndValidateSnapshotBytes(plaintextJson)
             CloudRestoreFetchOutcome.Ready(preview = preview, backupId = backup.id)
         } catch (e: Exception) {
-            CloudRestoreFetchOutcome.Failed(e.message ?: "Decrypted backup failed ledger validation")
+            android.util.Log.e("CloudBackup", "Backup validation failed", e)
+            CloudRestoreFetchOutcome.Failed("This backup couldn't be read. Please choose another backup.")
         } finally {
             plaintextJson.fill(0)
         }

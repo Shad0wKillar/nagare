@@ -44,9 +44,14 @@
             android:parentActivityName=".MainActivity" />
 
         <activity
+            android:name=".feature.settings.CloudBackupActivity"
+            android:exported="false"
+            android:parentActivityName=".feature.settings.SettingsActivity" />
+
+        <activity
             android:name=".feature.settings.CloudSetupWizardActivity"
             android:exported="false"
-            android:parentActivityName=".feature.settings.SettingsActivity"
+            android:parentActivityName=".feature.settings.CloudBackupActivity"
             android:windowSoftInputMode="adjustResize" />
 
         <receiver

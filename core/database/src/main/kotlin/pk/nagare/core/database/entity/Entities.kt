@@ -45,7 +45,8 @@ data class AccountEntity(
     @PrimaryKey val id: String,
     val ledgerAccountId: String,
     val name: String,
-    val kind: String, // CASH, JAZZCASH, EASYPAISA, BANK, CARD, SAVINGS
+    val kind: String, // CASH, JAZZCASH, EASYPAISA, BANK, CARD, SAVINGS, MOBILE_WALLET, OTHER
+    val providerLabel: String? = null,
     val currencyCode: String,
     val openingBalancePaisa: Long = 0L,
     val openingBalanceAsOfEpochMs: Long,
@@ -179,10 +180,10 @@ data class PersonEntity(
 )
 data class TransactionEntity(
     @PrimaryKey val id: String,
-    val type: String?, // INFLOW, OUTFLOW, TRANSFER, IOU_GIVEN, IOU_RECEIVED, IOU_SETTLEMENT (null for OPENING/ADJUSTMENT)
-    val entryKind: String, // BUSINESS, OPENING, ADJUSTMENT
+    val type: String?, // INFLOW, OUTFLOW, TRANSFER, IOU_GIVEN, IOU_RECEIVED, IOU_SETTLEMENT, BILL_PAYMENT, BILL_EXPENSE, BILL_ADVANCE (null for OPENING/ADJUSTMENT)
+    val entryKind: String, // BUSINESS, OPENING, ADJUSTMENT, BILL_ALLOCATION
     val ledgerState: String, // DRAFT, POSTED
-    val accountId: String,
+    val accountId: String? = null,
     val counterAccountId: String? = null,
     val amountPaisa: Long,
     val feePaisa: Long = 0L,
@@ -419,4 +420,260 @@ data class PendingVoiceJobEntity(
     val resultingTransactionId: String? = null,
     val createdAtEpochMs: Long,
     val updatedAtEpochMs: Long,
+)
+
+@Entity(
+    tableName = "iou_plans",
+    foreignKeys = [
+        ForeignKey(
+            entity = TransactionEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["originTransactionId"],
+            onDelete = ForeignKey.RESTRICT,
+        ),
+    ],
+)
+data class IouPlanEntity(
+    @PrimaryKey val originTransactionId: String,
+    val scheduleKind: String, // REGULAR, CUSTOM
+    val firstDueEpochDay: Long,
+    val intervalUnit: String? = null, // DAY, WEEK, MONTH
+    val intervalCount: Int? = null,
+    val anchorDayOfMonth: Int? = null,
+    val notes: String? = null,
+    val createdAtEpochMs: Long,
+    val updatedAtEpochMs: Long,
+    val deletedAtEpochMs: Long? = null,
+    val revision: Long = 1L,
+    val originDeviceId: String,
+)
+
+@Entity(
+    tableName = "iou_installments",
+    primaryKeys = ["originTransactionId", "installmentNo"],
+    foreignKeys = [
+        ForeignKey(
+            entity = IouPlanEntity::class,
+            parentColumns = ["originTransactionId"],
+            childColumns = ["originTransactionId"],
+            onDelete = ForeignKey.RESTRICT,
+        ),
+    ],
+    indices = [
+        Index(value = ["dueEpochDay"]),
+    ],
+)
+data class IouInstallmentEntity(
+    val originTransactionId: String,
+    val installmentNo: Int,
+    val dueEpochDay: Long,
+    val principalPaisa: Long,
+    val notes: String? = null,
+)
+
+@Entity(
+    tableName = "person_notes",
+    foreignKeys = [
+        ForeignKey(
+            entity = PersonEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["personId"],
+            onDelete = ForeignKey.RESTRICT,
+        ),
+        ForeignKey(
+            entity = TransactionEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["transactionId"],
+            onDelete = ForeignKey.RESTRICT,
+        ),
+    ],
+    indices = [
+        Index(value = ["personId", "occurredAtEpochMs"]),
+        Index(value = ["transactionId"]),
+    ],
+)
+data class PersonNoteEntity(
+    @PrimaryKey val id: String,
+    val personId: String,
+    val body: String,
+    val occurredAtEpochMs: Long,
+    val transactionId: String? = null,
+    val createdAtEpochMs: Long,
+    val updatedAtEpochMs: Long,
+    val deletedAtEpochMs: Long? = null,
+    val revision: Long = 1L,
+    val originDeviceId: String,
+)
+
+@Entity(
+    tableName = "bills",
+    foreignKeys = [
+        ForeignKey(
+            entity = CategoryEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["categoryId"],
+            onDelete = ForeignKey.RESTRICT,
+        ),
+        ForeignKey(
+            entity = AccountEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["defaultAccountId"],
+            onDelete = ForeignKey.RESTRICT,
+        ),
+    ],
+    indices = [
+        Index(value = ["categoryId"]),
+        Index(value = ["defaultAccountId"]),
+        Index(value = ["isArchived", "firstDueEpochDay"]),
+    ],
+)
+data class BillEntity(
+    @PrimaryKey val id: String,
+    val name: String,
+    val billKind: String, // ELECTRICITY, GAS, INTERNET, RENT, WATER, SCHOOL_FEE, MOBILE, OTHER
+    val providerLabel: String? = null,
+    val consumerReference: String? = null,
+    val categoryId: String,
+    val defaultAccountId: String? = null,
+    val currencyCode: String = "PKR",
+    val amountMode: String, // FIXED, VARIABLE
+    val fixedAmountPaisa: Long? = null,
+    val estimatedAmountPaisa: Long? = null,
+    val intervalUnit: String = "MONTH", // DAY, WEEK, MONTH
+    val intervalCount: Int = 1,
+    val firstDueEpochDay: Long,
+    val anchorDayOfMonth: Int? = null,
+    val endEpochDay: Long? = null,
+    val reminderDaysBefore: Int = 5,
+    val isSharedFunded: Boolean = false,
+    val defaultContributorsCsv: String? = null,
+    val isArchived: Boolean = false,
+    val notes: String? = null,
+    val createdAtEpochMs: Long,
+    val updatedAtEpochMs: Long,
+    val deletedAtEpochMs: Long? = null,
+    val revision: Long = 1L,
+    val originDeviceId: String,
+)
+
+@Entity(
+    tableName = "bill_cycles",
+    foreignKeys = [
+        ForeignKey(
+            entity = BillEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["billId"],
+            onDelete = ForeignKey.RESTRICT,
+        ),
+        ForeignKey(
+            entity = CategoryEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["categoryId"],
+            onDelete = ForeignKey.RESTRICT,
+        ),
+        ForeignKey(
+            entity = LedgerAccountEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["clearingLedgerAccountId"],
+            onDelete = ForeignKey.RESTRICT,
+        ),
+    ],
+    indices = [
+        Index(value = ["billId", "scheduledDueEpochDay"], unique = true),
+        Index(value = ["clearingLedgerAccountId"], unique = true),
+        Index(value = ["dueEpochDay"]),
+        Index(value = ["categoryId"]),
+    ],
+)
+data class BillCycleEntity(
+    @PrimaryKey val id: String,
+    val billId: String,
+    val scheduledDueEpochDay: Long,
+    val dueEpochDay: Long,
+    val periodStartEpochDay: Long,
+    val periodEndExclusiveEpochDay: Long,
+    val amountMode: String, // FIXED, VARIABLE
+    val amountPaisa: Long? = null,
+    val externalDirectPaidPaisa: Long = 0L,
+    val currencyCode: String = "PKR",
+    val categoryId: String,
+    val clearingLedgerAccountId: String,
+    val skippedAtEpochMs: Long? = null,
+    val notes: String? = null,
+    val createdAtEpochMs: Long,
+    val updatedAtEpochMs: Long,
+    val deletedAtEpochMs: Long? = null,
+    val revision: Long = 1L,
+    val originDeviceId: String,
+)
+
+@Entity(
+    tableName = "bill_shares",
+    foreignKeys = [
+        ForeignKey(
+            entity = BillCycleEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["cycleId"],
+            onDelete = ForeignKey.RESTRICT,
+        ),
+        ForeignKey(
+            entity = PersonEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["personId"],
+            onDelete = ForeignKey.RESTRICT,
+        ),
+    ],
+    indices = [
+        Index(value = ["cycleId", "personId"], unique = true),
+        Index(value = ["personId"]),
+    ],
+)
+data class BillShareEntity(
+    @PrimaryKey val id: String,
+    val cycleId: String,
+    val personId: String,
+    val expectedPaisa: Long,
+    val notes: String? = null,
+    val createdAtEpochMs: Long,
+    val updatedAtEpochMs: Long,
+    val deletedAtEpochMs: Long? = null,
+    val revision: Long = 1L,
+    val originDeviceId: String,
+)
+
+@Entity(
+    tableName = "bill_journal_links",
+    foreignKeys = [
+        ForeignKey(
+            entity = TransactionEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["transactionId"],
+            onDelete = ForeignKey.RESTRICT,
+        ),
+        ForeignKey(
+            entity = BillCycleEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["cycleId"],
+            onDelete = ForeignKey.RESTRICT,
+        ),
+        ForeignKey(
+            entity = BillShareEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["shareId"],
+            onDelete = ForeignKey.RESTRICT,
+        ),
+    ],
+    indices = [
+        Index(value = ["cycleId", "role"]),
+        Index(value = ["shareId"]),
+        Index(value = ["operationGroupId"]),
+    ],
+)
+data class BillJournalLinkEntity(
+    @PrimaryKey val transactionId: String,
+    val cycleId: String,
+    val shareId: String? = null,
+    val role: String, // ADVANCE, ADVANCE_REFUND, SHARE_RECEIVABLE, REIMBURSEMENT, PERSONAL_EXPENSE, PROVIDER_PAYMENT, DIRECT_EXTERNAL_SETTLEMENT
+    val operationGroupId: String,
+    val createdAtEpochMs: Long,
 )

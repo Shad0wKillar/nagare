@@ -31,6 +31,9 @@ import pk.nagare.app.app.NagareApplication;
 import pk.nagare.app.bridge.NagareBridge;
 import pk.nagare.app.data.UserPreferences;
 import pk.nagare.app.databinding.ActivityMainBinding;
+import pk.nagare.app.feature.bills.BillCycleActionBottomSheet;
+import pk.nagare.app.feature.bills.BillDetailBottomSheet;
+import pk.nagare.app.feature.bills.BillEditorBottomSheet;
 import pk.nagare.app.feature.capture.CaptureHubActivity;
 import pk.nagare.app.feature.entry.QuickAddBottomSheet;
 import pk.nagare.app.feature.entry.TransactionDetailBottomSheet;
@@ -38,6 +41,9 @@ import pk.nagare.app.feature.home.HomeFragment;
 import pk.nagare.app.feature.insights.InsightsFragment;
 import pk.nagare.app.feature.ledger.LedgerFragment;
 import pk.nagare.app.feature.settings.SettingsActivity;
+import pk.nagare.app.feature.vault.AccountEditorBottomSheet;
+import pk.nagare.app.feature.vault.PersonDetailBottomSheet;
+import pk.nagare.app.feature.vault.RecordIouPaymentBottomSheet;
 import pk.nagare.app.feature.vault.VaultFragment;
 import pk.nagare.app.ui.LedgerJumpRequest;
 import pk.nagare.app.ui.NagareHost;
@@ -67,6 +73,8 @@ public final class MainActivity extends AppCompatActivity implements NagareHost 
     private VaultFragment vaultFragment;
     private int activeTabId = R.id.nav_home;
     private int returnTabId = -1;
+    private boolean imeCurrentlyVisible = false;
+    private int lastNavHeightPx = 0;
 
     private final MutableLiveData<Boolean> privacyMaskedLive = new MutableLiveData<>(false);
     private LiveData<UserPreferences> prefsLive;
@@ -90,7 +98,6 @@ public final class MainActivity extends AppCompatActivity implements NagareHost 
         NagareApplication app = (NagareApplication) getApplication();
         bridge = app.getAppContainer().getBridge();
 
-        // Zero-flash privacy boot state from synchronous SharedPreferences
         boolean initialPrivacy = savedInstanceState != null
                 ? savedInstanceState.getBoolean(KEY_PRIVACY_MASKED, false)
                 : NagareApplication.readBootPrivacyOnLaunch(this);
@@ -117,11 +124,32 @@ public final class MainActivity extends AppCompatActivity implements NagareHost 
         binding.fabAdd.setOnClickListener(v -> openQuickAdd("OUTFLOW"));
     }
 
+    @Override
+    protected void onStart() {
+        super.onStart();
+        if (bridge != null) {
+            bridge.ensureBillCyclesAsync();
+        }
+    }
+
     private void setupEdgeToEdgeInsets() {
         ViewCompat.setOnApplyWindowInsetsListener(binding.rootCoordinator, (v, insets) -> {
             Insets sys = insets.getInsets(WindowInsetsCompat.Type.systemBars());
+            Insets ime = insets.getInsets(WindowInsetsCompat.Type.ime());
+            boolean imeVis = insets.isVisible(WindowInsetsCompat.Type.ime());
+            imeCurrentlyVisible = imeVis;
+
             binding.appBarLayout.setPadding(0, sys.top, 0, 0);
             binding.bottomNav.setPadding(0, 0, 0, sys.bottom);
+            binding.bottomNav.setVisibility(imeVis ? View.GONE : View.VISIBLE);
+            updateFabVisibility();
+
+            ViewGroup.MarginLayoutParams flp = (ViewGroup.MarginLayoutParams) binding.fragmentContainer.getLayoutParams();
+            int targetBottom = imeVis ? Math.max(sys.bottom, ime.bottom) : Math.max(lastNavHeightPx, sys.bottom);
+            if (flp.bottomMargin != targetBottom) {
+                flp.bottomMargin = targetBottom;
+                binding.fragmentContainer.setLayoutParams(flp);
+            }
             return insets;
         });
 
@@ -129,10 +157,13 @@ public final class MainActivity extends AppCompatActivity implements NagareHost 
         binding.bottomNav.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
             int navH = b - t;
             if (navH <= 0) return;
-            ViewGroup.MarginLayoutParams flp = (ViewGroup.MarginLayoutParams) binding.fragmentContainer.getLayoutParams();
-            if (flp.bottomMargin != navH) {
-                flp.bottomMargin = navH;
-                binding.fragmentContainer.setLayoutParams(flp);
+            lastNavHeightPx = navH;
+            if (!imeCurrentlyVisible) {
+                ViewGroup.MarginLayoutParams flp = (ViewGroup.MarginLayoutParams) binding.fragmentContainer.getLayoutParams();
+                if (flp.bottomMargin != navH) {
+                    flp.bottomMargin = navH;
+                    binding.fragmentContainer.setLayoutParams(flp);
+                }
             }
             ViewGroup.MarginLayoutParams fabLp = (ViewGroup.MarginLayoutParams) binding.fabAdd.getLayoutParams();
             int targetFabBottom = navH + fabGapPx;
@@ -141,6 +172,12 @@ public final class MainActivity extends AppCompatActivity implements NagareHost 
                 binding.fabAdd.setLayoutParams(fabLp);
             }
         });
+    }
+
+    private void updateFabVisibility() {
+        if (binding == null) return;
+        boolean show = !imeCurrentlyVisible && activeTabId != R.id.nav_insights;
+        binding.fabAdd.setVisibility(show ? View.VISIBLE : View.GONE);
     }
 
     @Override
@@ -208,7 +245,11 @@ public final class MainActivity extends AppCompatActivity implements NagareHost 
         captureBadge.setBackgroundColor(ContextCompat.getColor(this, R.color.nagare_attention));
         captureBadge.setBadgeTextColor(ContextCompat.getColor(this, R.color.nagare_on_attention));
         captureBadge.setVisible(false);
-        BadgeUtils.attachBadgeDrawable(captureBadge, binding.toolbar, R.id.action_capture);
+        binding.toolbar.post(() -> {
+            if (!isFinishing() && !isDestroyed() && binding != null && captureBadge != null) {
+                BadgeUtils.attachBadgeDrawable(captureBadge, binding.toolbar, R.id.action_capture);
+            }
+        });
 
         needsNoteCountLive.observe(this, count -> {
             int c = count != null ? count : 0;
@@ -272,11 +313,11 @@ public final class MainActivity extends AppCompatActivity implements NagareHost 
         }
 
         if (tabId == R.id.nav_home) binding.toolbar.setTitle("Nagare");
-        else if (tabId == R.id.nav_ledger) binding.toolbar.setTitle("Ledger");
+        else if (tabId == R.id.nav_ledger) binding.toolbar.setTitle("Activity");
         else if (tabId == R.id.nav_insights) binding.toolbar.setTitle("Insights");
         else if (tabId == R.id.nav_vault) binding.toolbar.setTitle("Vault");
 
-        binding.fabAdd.setVisibility(tabId == R.id.nav_insights ? View.GONE : View.VISIBLE);
+        updateFabVisibility();
     }
 
     private Fragment fragmentForTab(int tabId) {
@@ -326,9 +367,56 @@ public final class MainActivity extends AppCompatActivity implements NagareHost 
     }
 
     @Override
+    public void openQuickAddForPerson(@NonNull String personId) {
+        if (getSupportFragmentManager().findFragmentByTag("quick_add") != null) return;
+        QuickAddBottomSheet.newInstance("IOU", personId).show(getSupportFragmentManager(), "quick_add");
+    }
+
+    @Override
     public void openTransactionDetail(@NonNull TransactionSummaryRow txn) {
+        openTransactionDetailById(txn.getId());
+    }
+
+    @Override
+    public void openTransactionDetailById(@NonNull String transactionId) {
         if (getSupportFragmentManager().findFragmentByTag("txn_detail") != null) return;
-        TransactionDetailBottomSheet.newInstance(txn).show(getSupportFragmentManager(), "txn_detail");
+        TransactionDetailBottomSheet.newInstance(transactionId).show(getSupportFragmentManager(), "txn_detail");
+    }
+
+    @Override
+    public void openAccountEditor(@Nullable AccountWithBalanceRow account) {
+        if (getSupportFragmentManager().findFragmentByTag("account_editor") != null) return;
+        AccountEditorBottomSheet.newInstance(account).show(getSupportFragmentManager(), "account_editor");
+    }
+
+    @Override
+    public void openPersonDetail(@NonNull String personId) {
+        if (getSupportFragmentManager().findFragmentByTag("person_detail") != null) return;
+        PersonDetailBottomSheet.newInstance(personId).show(getSupportFragmentManager(), "person_detail");
+    }
+
+    @Override
+    public void openRecordIouPayment(@NonNull String personId, @Nullable String targetOriginId) {
+        if (getSupportFragmentManager().findFragmentByTag("iou_payment") != null) return;
+        RecordIouPaymentBottomSheet.newInstance(personId, targetOriginId).show(getSupportFragmentManager(), "iou_payment");
+    }
+
+    @Override
+    public void openBillEditor(@Nullable String billId) {
+        if (getSupportFragmentManager().findFragmentByTag("bill_editor") != null) return;
+        BillEditorBottomSheet.newInstance(billId).show(getSupportFragmentManager(), "bill_editor");
+    }
+
+    @Override
+    public void openBillCycleAction(@NonNull String cycleId) {
+        if (getSupportFragmentManager().findFragmentByTag("bill_cycle_action") != null) return;
+        BillCycleActionBottomSheet.newInstance(cycleId).show(getSupportFragmentManager(), "bill_cycle_action");
+    }
+
+    @Override
+    public void openBillDetail(@NonNull String billId) {
+        if (getSupportFragmentManager().findFragmentByTag("bill_detail") != null) return;
+        BillDetailBottomSheet.newInstance(billId).show(getSupportFragmentManager(), "bill_detail");
     }
 
     @Override
@@ -350,7 +438,12 @@ public final class MainActivity extends AppCompatActivity implements NagareHost 
 
     @Override
     public void navigateToVault(boolean showPeople) {
-        vaultFragment.selectSegment(showPeople);
+        navigateToVault(showPeople ? VAULT_PEOPLE : VAULT_ACCOUNTS);
+    }
+
+    @Override
+    public void navigateToVault(int segment) {
+        vaultFragment.selectSegment(segment);
         switchTab(R.id.nav_vault, true);
     }
 
@@ -376,15 +469,26 @@ public final class MainActivity extends AppCompatActivity implements NagareHost 
         );
     }
 
+    @Nullable
+    private View snackbarAnchorView() {
+        if (binding.fabAdd.getVisibility() == View.VISIBLE) {
+            return binding.fabAdd;
+        }
+        if (binding.bottomNav.getVisibility() == View.VISIBLE) {
+            return binding.bottomNav;
+        }
+        return null;
+    }
+
     @Override
     public void showUndoMessage(@NonNull String message, @NonNull Runnable onUndo) {
         if (isFinishing() || isDestroyed()) return;
-        NagareUiUtils.showUndoSnackbar(binding.rootCoordinator, message, binding.bottomNav, onUndo);
+        NagareUiUtils.showUndoSnackbar(binding.rootCoordinator, message, snackbarAnchorView(), onUndo);
     }
 
     @Override
     public void showMessage(@NonNull String message) {
         if (isFinishing() || isDestroyed()) return;
-        NagareUiUtils.showSnackbar(binding.rootCoordinator, message, binding.bottomNav);
+        NagareUiUtils.showSnackbar(binding.rootCoordinator, message, snackbarAnchorView());
     }
 }

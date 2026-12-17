@@ -211,6 +211,167 @@ object PostingEngine {
         return verifyBalanced(lines)
     }
 
+    fun forExpenseFundedByPerson(
+        personPayableLedgerId: String,
+        amountPaisa: Long,
+        categoryId: String?,
+        system: SystemLedgerIds,
+        currencyCode: String = Money.DEFAULT_CURRENCY,
+    ): List<PostingLine> {
+        validatePrincipalAndFee(amountPaisa, 0L)
+        return verifyBalanced(
+            listOf(
+                PostingLine(0, system.expenseLedgerId, amountPaisa, currencyCode, PostingComponent.PRINCIPAL, categoryId),
+                PostingLine(1, personPayableLedgerId, -amountPaisa, currencyCode, PostingComponent.PRINCIPAL),
+            ),
+        )
+    }
+
+    fun forReceivableSettledByExpense(
+        personReceivableLedgerId: String,
+        amountPaisa: Long,
+        categoryId: String?,
+        system: SystemLedgerIds,
+        currencyCode: String = Money.DEFAULT_CURRENCY,
+    ): List<PostingLine> {
+        validatePrincipalAndFee(amountPaisa, 0L)
+        return verifyBalanced(
+            listOf(
+                PostingLine(0, system.expenseLedgerId, amountPaisa, currencyCode, PostingComponent.PRINCIPAL, categoryId),
+                PostingLine(1, personReceivableLedgerId, -amountPaisa, currencyCode, PostingComponent.PRINCIPAL),
+            ),
+        )
+    }
+
+    /**
+     * Single-journal opposing debt offset: reduces both what you owe (payable) and what they owe you (receivable)
+     * by [amountPaisa] without touching any wallet, income, or expense ledger.
+     */
+    fun forOpposingIouOffset(
+        personPayableLedgerId: String,
+        personReceivableLedgerId: String,
+        amountPaisa: Long,
+        currencyCode: String = Money.DEFAULT_CURRENCY,
+    ): List<PostingLine> {
+        require(personPayableLedgerId != personReceivableLedgerId) {
+            "Payable and receivable ledgers must differ"
+        }
+        validatePrincipalAndFee(amountPaisa, 0L)
+        return verifyBalanced(
+            listOf(
+                PostingLine(0, personPayableLedgerId, amountPaisa, currencyCode, PostingComponent.PRINCIPAL),
+                PostingLine(1, personReceivableLedgerId, -amountPaisa, currencyCode, PostingComponent.PRINCIPAL),
+            ),
+        )
+    }
+
+    /**
+     * Advance contribution received from Family / Landlord / Renters into a wallet for a specific bill cycle.
+     * Credits the bill cycle's internal clearing ledger (NOT income, NOT personal payable).
+     */
+    fun forBillAdvance(
+        destWalletLedgerId: String,
+        cycleClearingLedgerId: String,
+        amountPaisa: Long,
+        currencyCode: String = Money.DEFAULT_CURRENCY,
+    ): List<PostingLine> {
+        validatePrincipalAndFee(amountPaisa, 0L)
+        return verifyBalanced(
+            listOf(
+                PostingLine(0, destWalletLedgerId, amountPaisa, currencyCode, PostingComponent.PRINCIPAL),
+                PostingLine(1, cycleClearingLedgerId, -amountPaisa, currencyCode, PostingComponent.PRINCIPAL),
+            ),
+        )
+    }
+
+    /**
+     * Refunding surplus bill money held in a cycle's clearing ledger back out of a wallet.
+     */
+    fun forBillAdvanceRefund(
+        sourceWalletLedgerId: String,
+        cycleClearingLedgerId: String,
+        amountPaisa: Long,
+        feePaisa: Long = 0L,
+        system: SystemLedgerIds,
+        currencyCode: String = Money.DEFAULT_CURRENCY,
+    ): List<PostingLine> {
+        validatePrincipalAndFee(amountPaisa, feePaisa)
+        val totalOut = Math.addExact(amountPaisa, feePaisa)
+        Money(totalOut, currencyCode)
+        val lines = mutableListOf<PostingLine>()
+        lines += PostingLine(0, cycleClearingLedgerId, amountPaisa, currencyCode, PostingComponent.PRINCIPAL)
+        if (feePaisa > 0L) {
+            lines += PostingLine(1, system.feesExpenseLedgerId, feePaisa, currencyCode, PostingComponent.FEE, FEE_CATEGORY_ID)
+            lines += PostingLine(2, sourceWalletLedgerId, -totalOut, currencyCode, PostingComponent.PRINCIPAL)
+        } else {
+            lines += PostingLine(1, sourceWalletLedgerId, -totalOut, currencyCode, PostingComponent.PRINCIPAL)
+        }
+        return verifyBalanced(lines)
+    }
+
+    /**
+     * Paying a shared/funded bill provider from a wallet: debits the cycle's clearing ledger,
+     * credits the wallet, and books any payment fee to bank fees expense.
+     */
+    fun forBillProviderPayment(
+        sourceWalletLedgerId: String,
+        cycleClearingLedgerId: String,
+        amountPaisa: Long,
+        feePaisa: Long = 0L,
+        system: SystemLedgerIds,
+        currencyCode: String = Money.DEFAULT_CURRENCY,
+    ): List<PostingLine> {
+        validatePrincipalAndFee(amountPaisa, feePaisa)
+        val totalOut = Math.addExact(amountPaisa, feePaisa)
+        Money(totalOut, currencyCode)
+        val lines = mutableListOf<PostingLine>()
+        lines += PostingLine(0, cycleClearingLedgerId, amountPaisa, currencyCode, PostingComponent.PRINCIPAL)
+        if (feePaisa > 0L) {
+            lines += PostingLine(1, system.feesExpenseLedgerId, feePaisa, currencyCode, PostingComponent.FEE, FEE_CATEGORY_ID)
+            lines += PostingLine(2, sourceWalletLedgerId, -totalOut, currencyCode, PostingComponent.PRINCIPAL)
+        } else {
+            lines += PostingLine(1, sourceWalletLedgerId, -totalOut, currencyCode, PostingComponent.PRINCIPAL)
+        }
+        return verifyBalanced(lines)
+    }
+
+    /**
+     * Recognizing the user's personal share of a shared/funded bill from the cycle's clearing ledger.
+     */
+    fun forBillExpenseRecognition(
+        cycleClearingLedgerId: String,
+        amountPaisa: Long,
+        categoryId: String?,
+        system: SystemLedgerIds,
+        currencyCode: String = Money.DEFAULT_CURRENCY,
+    ): List<PostingLine> {
+        validatePrincipalAndFee(amountPaisa, 0L)
+        return verifyBalanced(
+            listOf(
+                PostingLine(0, system.expenseLedgerId, amountPaisa, currencyCode, PostingComponent.PRINCIPAL, categoryId),
+                PostingLine(1, cycleClearingLedgerId, -amountPaisa, currencyCode, PostingComponent.PRINCIPAL),
+            ),
+        )
+    }
+
+    /**
+     * Recognizing an unpaid contributor share on a paid bill as a receivable from that person.
+     */
+    fun forBillShareReceivable(
+        cycleClearingLedgerId: String,
+        personReceivableLedgerId: String,
+        amountPaisa: Long,
+        currencyCode: String = Money.DEFAULT_CURRENCY,
+    ): List<PostingLine> {
+        validatePrincipalAndFee(amountPaisa, 0L)
+        return verifyBalanced(
+            listOf(
+                PostingLine(0, personReceivableLedgerId, amountPaisa, currencyCode, PostingComponent.PRINCIPAL),
+                PostingLine(1, cycleClearingLedgerId, -amountPaisa, currencyCode, PostingComponent.PRINCIPAL),
+            ),
+        )
+    }
+
     fun forOpeningBalance(
         accountLedgerId: String,
         bookClass: BookClass,

@@ -21,6 +21,7 @@ import android.widget.EditText;
 import android.widget.HorizontalScrollView;
 import android.widget.ImageButton;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.Spinner;
 import android.widget.TextView;
 
@@ -28,6 +29,7 @@ import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.app.NotificationManagerCompat;
 import androidx.core.content.ContextCompat;
@@ -78,11 +80,11 @@ public final class CaptureHubActivity extends AppCompatActivity {
     };
 
     private static final String[][] BUILTIN_PACK = {
-            {"Meezan Bank (8079)", "Internet/POS purchases, Raast in/out, IBFT + fees, debits, reversals & app push", "0"},
-            {"JazzCash (8558)", "IBFT/Raast/JazzCash send & receive, fees, TIDs, Urdu/English, promo rejection", "0"},
-            {"Easypaisa (3737)", "Send, receive, bill pay, mobile load, till payments & balance extraction", "0"},
-            {"HBL · UBL · Alfalah · MCB · ABL · SCB", "POS card swipes, ATM transfers, IBFT/Raast, WHT/FED fees, FX spends", "0"},
-            {"SadaPay & NayaPay", "Real-time app push notifications (requires Notification Access)", "1"}
+            {"Meezan Bank (8079)", "Card purchases, Raast, IBFT transfers, fees, reversals & app alerts", "0"},
+            {"JazzCash (8558)", "Send & receive, IBFT/Raast, fees, Urdu/English, skips promo ads", "0"},
+            {"Easypaisa (3737)", "Send, receive, bill payments, mobile load, till payments & balance updates", "0"},
+            {"HBL · UBL · Alfalah · MCB · ABL · SCB", "Card swipes, ATM withdrawals, IBFT/Raast & fees", "0"},
+            {"SadaPay & NayaPay", "App alerts (needs notification access)", "1"}
     };
 
     private ActivityCaptureHubBinding binding;
@@ -96,15 +98,17 @@ public final class CaptureHubActivity extends AppCompatActivity {
     private boolean isImportingBackfill = false;
     private boolean isImportingSim = false;
     @Nullable private BackfillScanSummary pendingBackfill = null;
+    @Nullable private AlertDialog activeDialog = null;
     private final Map<String, String> noteDrafts = new HashMap<>();
     private final Map<String, String> catDrafts = new HashMap<>();
 
     private final ActivityResultLauncher<String[]> smsPermLauncher = registerForActivityResult(
             new ActivityResultContracts.RequestMultiplePermissions(),
             results -> {
+                if (!isUiAlive()) return;
                 refreshPermissionStatus();
-                if (hasReceiveSms()) {
-                    showMsg("SMS capture permission granted");
+                if (hasReceiveSms() && hasReadSms()) {
+                    showMsg("SMS permission granted");
                 } else {
                     showMsg("If greyed out on Android 14+, tap App Info → ⋮ → Allow restricted settings");
                 }
@@ -152,7 +156,7 @@ public final class CaptureHubActivity extends AppCompatActivity {
         bridge.observeTransactions(null, null, null, null, true, null, null, null, 100)
                 .observe(this, txns -> {
                     needsNoteList = txns != null ? txns : Collections.emptyList();
-                    binding.btnCapReview.setText(needsNoteList.isEmpty() ? "Review" : "Review (" + needsNoteList.size() + ")");
+                    binding.btnCapReview.setText(needsNoteList.isEmpty() ? "To review" : "To review (" + needsNoteList.size() + ")");
                     renderNeedsNoteQueue();
                 });
         bridge.observeSmsRules().observe(this, rules -> {
@@ -169,6 +173,22 @@ public final class CaptureHubActivity extends AppCompatActivity {
         renderBuiltinRules();
     }
 
+    @Override
+    protected void onDestroy() {
+        if (activeDialog != null) {
+            if (activeDialog.isShowing()) {
+                activeDialog.dismiss();
+            }
+            activeDialog = null;
+        }
+        binding = null;
+        super.onDestroy();
+    }
+
+    private boolean isUiAlive() {
+        return !isFinishing() && !isDestroyed() && binding != null;
+    }
+
     private boolean hasReceiveSms() {
         return ContextCompat.checkSelfPermission(this, Manifest.permission.RECEIVE_SMS) == PackageManager.PERMISSION_GRANTED;
     }
@@ -182,17 +202,20 @@ public final class CaptureHubActivity extends AppCompatActivity {
     }
 
     private void refreshPermissionStatus() {
+        if (!isUiAlive()) return;
         boolean sms = hasReceiveSms();
+        boolean readSms = hasReadSms();
         boolean notif = hasNotifAccess();
-        String label = (sms && notif) ? "SMS + Alerts" : (sms ? "SMS Active" : (notif ? "Alerts Active" : "Setup Needed"));
+        String label = (sms && notif) ? "SMS + alerts on" : (sms ? "SMS on" : (notif ? "Alerts on" : "Needs setup"));
         boolean active = sms || notif;
         binding.tvLiveStatusPill.setText(label);
         ViewCompat.setBackgroundTintList(binding.tvLiveStatusPill, ColorStateList.valueOf(ContextCompat.getColor(
                 this, active ? R.color.nagare_inflow_container : R.color.nagare_attention_container)));
         binding.tvLiveStatusPill.setTextColor(ContextCompat.getColor(
                 this, active ? R.color.nagare_inflow : R.color.nagare_attention));
-        binding.btnAllowSms.setText(sms ? "SMS Granted" : "Allow SMS");
-        binding.btnAllowNotif.setText(notif ? "Notifs On" : "App Alerts");
+        binding.btnAllowSms.setText((sms && readSms) ? "SMS on" : "Allow SMS");
+        binding.btnAllowNotif.setText(notif ? "Alerts on" : "Allow app alerts");
+        binding.layoutPermTroubleshoot.setVisibility((sms && readSms && notif) ? View.GONE : View.VISIBLE);
     }
 
     private void setupPermissionsAndBackfill() {
@@ -221,14 +244,16 @@ public final class CaptureHubActivity extends AppCompatActivity {
                     imported -> {
                         isImportingBackfill = false;
                         pendingBackfill = null;
+                        if (!isUiAlive()) return;
                         binding.btnImportBackfill.setVisibility(View.GONE);
                         binding.tvBackfillResult.setVisibility(View.GONE);
-                        showMsg("Imported " + imported + " transactions from SMS inbox");
+                        showMsg("Imported " + imported + (imported == 1 ? " entry from SMS inbox" : " entries from SMS inbox"));
                     },
                     err -> {
                         isImportingBackfill = false;
+                        if (!isUiAlive()) return;
                         binding.btnImportBackfill.setEnabled(true);
-                        binding.btnImportBackfill.setText("Import New Transactions");
+                        binding.btnImportBackfill.setText("Import new entries");
                         showMsg(err);
                     }
             );
@@ -236,7 +261,7 @@ public final class CaptureHubActivity extends AppCompatActivity {
     }
 
     private void runBackfillScan(int days) {
-        if (isScanning || isImportingBackfill) return;
+        if (isScanning || isImportingBackfill || !isUiAlive()) return;
         if (!hasReadSms()) {
             smsPermLauncher.launch(new String[]{Manifest.permission.RECEIVE_SMS, Manifest.permission.READ_SMS});
             return;
@@ -246,10 +271,11 @@ public final class CaptureHubActivity extends AppCompatActivity {
         binding.tvBackfillResult.setText("Scanning last " + days + " days...");
         binding.btnImportBackfill.setVisibility(View.GONE);
         bridge.scanBackfillDryRun(
-                this,
+                getApplicationContext(),
                 days,
                 summary -> {
                     isScanning = false;
+                    if (!isUiAlive()) return;
                     pendingBackfill = summary;
                     binding.tvBackfillResult.setText(
                             "Scanned " + summary.getTotalScanned() + " SMS · "
@@ -260,11 +286,13 @@ public final class CaptureHubActivity extends AppCompatActivity {
                     if (!summary.getNewCandidates().isEmpty()) {
                         binding.btnImportBackfill.setVisibility(View.VISIBLE);
                         binding.btnImportBackfill.setEnabled(true);
-                        binding.btnImportBackfill.setText("Import " + summary.getNewCandidates().size() + " New Transactions");
+                        int n = summary.getNewCandidates().size();
+                        binding.btnImportBackfill.setText("Import " + n + (n == 1 ? " new entry" : " new entries"));
                     }
                 },
                 err -> {
                     isScanning = false;
+                    if (!isUiAlive()) return;
                     binding.tvBackfillResult.setText("Scan failed: " + err);
                 }
         );
@@ -300,8 +328,9 @@ public final class CaptureHubActivity extends AppCompatActivity {
 
             LinearLayout left = new LinearLayout(this);
             left.setOrientation(LinearLayout.VERTICAL);
+            String acctLabel = NagareUiUtils.accountDisplayName(txn.getAccountId(), txn.getAccountName());
             TextView tvMeta = new TextView(this);
-            tvMeta.setText(txn.getAccountName() + " · " + NagareUiUtils.formatDayTime(txn.getOccurredAtEpochMs()));
+            tvMeta.setText(acctLabel + " · " + NagareUiUtils.formatDayTime(txn.getOccurredAtEpochMs()));
             tvMeta.setTextColor(ContextCompat.getColor(this, R.color.nagare_attention));
             tvMeta.setTextSize(11f);
             tvMeta.setMaxLines(1);
@@ -360,6 +389,7 @@ public final class CaptureHubActivity extends AppCompatActivity {
                 ChipGroup cg = new ChipGroup(this);
                 cg.setSingleLine(true);
                 cg.setSingleSelection(true);
+                cg.setSelectionRequired(true);
                 for (CategoryEntity c : filtered) {
                     Chip chip = NagareUiUtils.createFilterChip(this, c.getName(), c.getId().equals(chosenCat[0]));
                     chip.setOnClickListener(v -> {
@@ -381,7 +411,7 @@ public final class CaptureHubActivity extends AppCompatActivity {
                         u -> {
                             noteDrafts.remove(txn.getId());
                             catDrafts.remove(txn.getId());
-                            showMsg("Annotated " + (txn.getMerchant() != null ? txn.getMerchant() : txn.getAccountName()));
+                            showMsg("Saved note for " + (txn.getMerchant() != null ? txn.getMerchant() : acctLabel));
                         },
                         this::showMsg
                 );
@@ -402,11 +432,14 @@ public final class CaptureHubActivity extends AppCompatActivity {
             btnDel.setTextColor(ContextCompat.getColor(this, R.color.nagare_outflow));
             btnDel.setOnClickListener(v -> bridge.softDeleteTransaction(
                     txn.getId(),
-                    u -> NagareUiUtils.showUndoSnackbar(
-                            binding.captureRoot,
-                            "Removed captured entry",
-                            () -> bridge.restoreTransaction(txn.getId(), r -> {}, this::showMsg)
-                    ),
+                    u -> {
+                        if (!isUiAlive()) return;
+                        NagareUiUtils.showUndoSnackbar(
+                                binding.captureRoot,
+                                "Removed captured entry",
+                                () -> bridge.restoreTransaction(txn.getId(), r -> {}, this::showMsg)
+                        );
+                    },
                     this::showMsg
             ));
             actions.addView(btnDel);
@@ -532,39 +565,52 @@ public final class CaptureHubActivity extends AppCompatActivity {
     }
 
     private void showAddRuleDialog() {
+        if (!isUiAlive()) return;
+        if (activeDialog != null && activeDialog.isShowing()) {
+            activeDialog.dismiss();
+        }
+        ScrollView scroller = new ScrollView(this);
         LinearLayout form = new LinearLayout(this);
         form.setOrientation(LinearLayout.VERTICAL);
         int pad = NagareUiUtils.dp(this, 20);
         form.setPadding(pad, NagareUiUtils.dp(this, 10), pad, 0);
 
         EditText etName = new EditText(this); etName.setHint("Rule name (e.g. Askari Spend)"); form.addView(etName);
-        EditText etSender = new EditText(this); etSender.setHint("Sender pattern (optional, e.g. ASKARI|8899)"); form.addView(etSender);
-        EditText etRegex = new EditText(this); etRegex.setHint("Body regex with (?<amount>...)"); etRegex.setText("PKR (?<amount>[\\d,.]+)"); form.addView(etRegex);
+        EditText etSender = new EditText(this); etSender.setHint("Sender (optional, e.g. ASKARI or 8899)"); form.addView(etSender);
+        EditText etRegex = new EditText(this); etRegex.setHint("Message pattern (must include the amount)"); etRegex.setText("PKR (?<amount>[\\d,.]+)"); form.addView(etRegex);
         Spinner spType = new Spinner(this);
         TransactionType[] types = {TransactionType.OUTFLOW, TransactionType.INFLOW, TransactionType.TRANSFER};
-        spType.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, new String[]{"Outflow", "Inflow", "Transfer"}));
+        spType.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, new String[]{"Expense", "Income", "Transfer"}));
         form.addView(spType);
+        scroller.addView(form);
 
-        new MaterialAlertDialogBuilder(this)
-                .setTitle("Add Custom SMS Rule")
-                .setView(form)
+        AlertDialog dialog = new MaterialAlertDialogBuilder(this)
+                .setTitle("Add message rule (Advanced)")
+                .setView(scroller)
                 .setNegativeButton("Cancel", null)
                 .setPositiveButton("Save", (d, w) -> {
                     String name = etName.getText().toString().trim();
                     String sender = etSender.getText().toString().trim();
                     String regex = etRegex.getText().toString().trim();
-                    if (name.isEmpty() || regex.isEmpty()) { showMsg("Name and regex are required"); return; }
+                    if (name.isEmpty() || regex.isEmpty()) { showMsg("Enter a rule name and a message pattern"); return; }
                     try {
                         if (!sender.isEmpty()) Pattern.compile(sender);
                         Pattern.compile(regex);
                     } catch (Throwable t) {
-                        showMsg("Invalid regex syntax");
+                        showMsg("That pattern isn't valid. Check it and try again.");
                         return;
                     }
-                    bridge.saveCustomSmsRule(name, sender, regex, types[spType.getSelectedItemPosition()],
+                    int pos = spType.getSelectedItemPosition();
+                    TransactionType selectedType = (pos >= 0 && pos < types.length) ? types[pos] : TransactionType.OUTFLOW;
+                    bridge.saveCustomSmsRule(name, sender, regex, selectedType,
                             u -> showMsg("Saved custom rule: " + name), this::showMsg);
                 })
-                .show();
+                .create();
+        activeDialog = dialog;
+        dialog.setOnDismissListener(d -> {
+            if (activeDialog == dialog) activeDialog = null;
+        });
+        dialog.show();
     }
 
     private void setupSimulator() {
@@ -612,8 +658,9 @@ public final class CaptureHubActivity extends AppCompatActivity {
                     sender, body,
                     outcome -> {
                         isImportingSim = false;
+                        if (!isUiAlive()) return;
                         binding.btnSimImport.setEnabled(true);
-                        binding.btnSimImport.setText("Import to Live Ledger");
+                        binding.btnSimImport.setText("Add as entry");
                         if (outcome instanceof CaptureOutcome.Imported) {
                             CaptureOutcome.Imported imp = (CaptureOutcome.Imported) outcome;
                             showMsg("Imported " + MoneyFormatter.INSTANCE.format(imp.getParsed().getAmountPaisa(), false, false, prefs.getGroupingStyle(), "PKR") + " into " + imp.getAccountName());
@@ -627,8 +674,9 @@ public final class CaptureHubActivity extends AppCompatActivity {
                     },
                     err -> {
                         isImportingSim = false;
+                        if (!isUiAlive()) return;
                         binding.btnSimImport.setEnabled(true);
-                        binding.btnSimImport.setText("Import to Live Ledger");
+                        binding.btnSimImport.setText("Add as entry");
                         showMsg(err);
                     }
             );
@@ -671,19 +719,19 @@ public final class CaptureHubActivity extends AppCompatActivity {
             binding.tvSimBadge.setText("Rejected");
             ViewCompat.setBackgroundTintList(binding.tvSimBadge, ColorStateList.valueOf(ContextCompat.getColor(this, R.color.nagare_outflow_container)));
             binding.tvSimBadge.setTextColor(ContextCompat.getColor(this, R.color.nagare_outflow));
-            binding.tvSimDetails.setText("Noise Filter: " + ((SmsParseResult.Rejected) res).getReason());
+            binding.tvSimDetails.setText("Skipped: " + ((SmsParseResult.Rejected) res).getReason());
             binding.btnSimImport.setVisibility(View.GONE);
         } else {
             binding.tvSimBadge.setText("Unrecognized");
             ViewCompat.setBackgroundTintList(binding.tvSimBadge, ColorStateList.valueOf(ContextCompat.getColor(this, R.color.nagare_attention_container)));
             binding.tvSimBadge.setTextColor(ContextCompat.getColor(this, R.color.nagare_attention));
-            binding.tvSimDetails.setText("Did not match a built-in rule. Add a Custom Rule in the Rules tab.");
+            binding.tvSimDetails.setText("This message wasn't recognized. You can add a message rule in the Rules tab.");
             binding.btnSimImport.setVisibility(View.GONE);
         }
     }
 
     private void showMsg(@NonNull String msg) {
-        if (isFinishing() || isDestroyed()) return;
+        if (!isUiAlive()) return;
         NagareUiUtils.showSnackbar(binding.captureRoot, msg);
     }
 }

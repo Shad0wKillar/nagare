@@ -13,6 +13,7 @@ import androidx.recyclerview.widget.DiffUtil;
 import androidx.recyclerview.widget.ListAdapter;
 import androidx.recyclerview.widget.RecyclerView;
 
+import java.util.Locale;
 import java.util.Objects;
 
 import pk.nagare.app.R;
@@ -103,10 +104,18 @@ public final class TransactionListAdapter extends ListAdapter<TransactionListAda
     private final OnTransactionClickListener clickListener;
     @NonNull private UserPreferences prefs = new UserPreferences();
     private boolean privacyMasked = false;
+    private boolean showDateInTime = false;
 
     public TransactionListAdapter(@NonNull OnTransactionClickListener clickListener) {
         super(DIFF);
         this.clickListener = clickListener;
+    }
+
+    public void setShowDateInTime(boolean showDateInTime) {
+        if (this.showDateInTime != showDateInTime) {
+            this.showDateInTime = showDateInTime;
+            notifyDataSetChanged();
+        }
     }
 
     public void updateDisplayConfig(@NonNull UserPreferences prefs, boolean privacyMasked) {
@@ -156,7 +165,7 @@ public final class TransactionListAdapter extends ListAdapter<TransactionListAda
         if (holder instanceof HeaderVH && item instanceof DayHeaderItem) {
             ((HeaderVH) holder).bind((DayHeaderItem) item, prefs, privacyMasked);
         } else if (holder instanceof TxnVH && item instanceof TransactionItem) {
-            ((TxnVH) holder).bind((TransactionItem) item, prefs, privacyMasked, clickListener);
+            ((TxnVH) holder).bind((TransactionItem) item, prefs, privacyMasked, showDateInTime, clickListener);
         }
     }
 
@@ -172,7 +181,7 @@ public final class TransactionListAdapter extends ListAdapter<TransactionListAda
 
         void bind(@NonNull DayHeaderItem item, @NonNull UserPreferences prefs, boolean masked) {
             Context ctx = itemView.getContext();
-            tvLabel.setText(item.label.toUpperCase());
+            tvLabel.setText(item.label.toUpperCase(Locale.ROOT));
             tvNet.setText(NagareUiUtils.formatMoney(item.netPaisa, prefs, masked, true, true));
             int colorRes = item.netPaisa > 0L
                     ? R.color.nagare_inflow
@@ -203,14 +212,17 @@ public final class TransactionListAdapter extends ListAdapter<TransactionListAda
                 @NonNull TransactionItem item,
                 @NonNull UserPreferences prefs,
                 boolean masked,
+                boolean showDateInTime,
                 @NonNull OnTransactionClickListener listener
         ) {
             Context ctx = itemView.getContext();
             TransactionSummaryRow row = item.row;
             String title = NagareUiUtils.titleFor(row);
             tvTitle.setText(title);
-            tvMeta.setText(NagareUiUtils.subtitleFor(row, title));
-            tvTime.setText(NagareUiUtils.formatTime(row.getOccurredAtEpochMs()));
+            tvMeta.setText(NagareUiUtils.subtitleFor(row, title, prefs, masked));
+            tvTime.setText(showDateInTime
+                    ? NagareUiUtils.formatRelativeDayTime(row.getOccurredAtEpochMs())
+                    : NagareUiUtils.formatTime(row.getOccurredAtEpochMs()));
 
             long displayPaisa = NagareUiUtils.displayAmountPaisa(row);
             boolean showPlus = TransactionType.INFLOW.name().equals(row.getType())

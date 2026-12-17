@@ -19,16 +19,20 @@ import androidx.recyclerview.widget.RecyclerView;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 import pk.nagare.app.R;
 import pk.nagare.app.data.UserPreferences;
 import pk.nagare.app.databinding.FragmentHomeBinding;
+import pk.nagare.app.feature.bills.BillDetailBottomSheet;
 import pk.nagare.app.ui.LedgerJumpRequest;
 import pk.nagare.app.ui.NagareHost;
 import pk.nagare.app.ui.NagareUiUtils;
 import pk.nagare.app.ui.TransactionListAdapter;
 import pk.nagare.core.database.dao.AccountWithBalanceRow;
+import pk.nagare.core.database.dao.BillCycleSummaryRow;
 import pk.nagare.core.database.dao.PeriodFlowTotalsRow;
 import pk.nagare.core.database.dao.TransactionSummaryRow;
 import pk.nagare.core.model.KarachiCalendar;
@@ -47,6 +51,7 @@ public final class HomeFragment extends Fragment {
     private long latestHeroPaisa = 0L;
     private int latestNeedsNoteCount = 0;
     @Nullable private TransactionSummaryRow latestNeedsNotePreview = null;
+    private List<BillCycleSummaryRow> latestBillCycles = Collections.emptyList();
     @NonNull private PeriodFlowTotalsRow latestFlowTotals = new PeriodFlowTotalsRow(0L, 0L, 0L);
     @Nullable private LiveData<PeriodFlowTotalsRow> activeFlowLive = null;
 
@@ -79,6 +84,7 @@ public final class HomeFragment extends Fragment {
         binding.rvAccountsRail.setAdapter(accountsAdapter);
 
         recentAdapter = new TransactionListAdapter(row -> host.openTransactionDetail(row));
+        recentAdapter.setShowDateInTime(true);
         binding.rvHomeRecent.setLayoutManager(new LinearLayoutManager(requireContext()));
         binding.rvHomeRecent.setAdapter(recentAdapter);
 
@@ -117,7 +123,7 @@ public final class HomeFragment extends Fragment {
         host.getAccountsLive().observe(getViewLifecycleOwner(), accounts -> {
             List<AccountWithBalanceRow> safe = accounts != null ? accounts : Collections.emptyList();
             accountsAdapter.submit(safe, host.currentPrefs(), host.isPrivacyMasked());
-            binding.tvActiveAccountsBadge.setText(safe.size() + (safe.size() == 1 ? " Active Account" : " Active Accounts"));
+            binding.tvActiveAccountsBadge.setText(safe.size() + (safe.size() == 1 ? " account" : " accounts"));
         });
 
         host.getNeedsNoteCountLive().observe(getViewLifecycleOwner(), count -> {
@@ -128,6 +134,11 @@ public final class HomeFragment extends Fragment {
         host.getBridge().observeLatestNeedsNoteTransaction().observe(getViewLifecycleOwner(), row -> {
             latestNeedsNotePreview = row;
             renderNeedsNoteBanner();
+        });
+
+        host.getBridge().observeBillCycles(null, null, null, null, false).observe(getViewLifecycleOwner(), cycles -> {
+            latestBillCycles = cycles != null ? cycles : Collections.emptyList();
+            renderBillsAttention();
         });
 
         host.getBridge().observeTransactions(null, null, null, null, false, null, null, null, 8)
@@ -160,6 +171,7 @@ public final class HomeFragment extends Fragment {
         boolean masked = host.isPrivacyMasked();
         renderHero();
         renderNeedsNoteBanner();
+        renderBillsAttention();
         renderFlowTotals();
         recentAdapter.updateDisplayConfig(prefs, masked);
         List<AccountWithBalanceRow> accts = host.getAccountsLive().getValue();
@@ -214,13 +226,63 @@ public final class HomeFragment extends Fragment {
                     false
             );
             String merchant = latestNeedsNotePreview.getMerchant();
+            String acctLabel = NagareUiUtils.accountDisplayName(
+                    latestNeedsNotePreview.getAccountId(),
+                    latestNeedsNotePreview.getAccountName()
+            );
             String sub = (merchant != null && !merchant.trim().isEmpty())
-                    ? merchant + " · " + amt + " · " + latestNeedsNotePreview.getAccountName()
-                    : latestNeedsNotePreview.getAccountName() + " · " + amt;
+                    ? merchant + " · " + amt + " · " + acctLabel
+                    : acctLabel + " · " + amt;
             binding.tvNeedsNoteSubtitle.setText(sub);
             binding.tvNeedsNoteSubtitle.setVisibility(View.VISIBLE);
         } else {
             binding.tvNeedsNoteSubtitle.setVisibility(View.GONE);
+        }
+    }
+
+    private void renderBillsAttention() {
+        if (binding == null || host == null) return;
+        long todayDay = LocalDate.now(KarachiCalendar.INSTANCE.getZONE()).toEpochDay();
+        List<BillCycleSummaryRow> matching = new ArrayList<>();
+        for (BillCycleSummaryRow c : latestBillCycles) {
+            if (c.isSkipped()) continue;
+            boolean unpaid = c.getAmountPaisa() == null || c.getRemainingToPayPaisa() > 0L;
+            if (!unpaid) continue;
+            if (c.getDueEpochDay() <= todayDay + 7L) {
+                matching.add(c);
+            }
+        }
+        if (matching.isEmpty()) {
+            binding.cardBillsAttention.setVisibility(View.GONE);
+            return;
+        }
+        matching.sort((a, b) -> Long.compare(a.getDueEpochDay(), b.getDueEpochDay()));
+        Map<String, BillCycleSummaryRow> deduped = new LinkedHashMap<>();
+        for (BillCycleSummaryRow c : matching) {
+            if (!deduped.containsKey(c.getBillId())) {
+                deduped.put(c.getBillId(), c);
+            }
+        }
+        List<BillCycleSummaryRow> urgent = new ArrayList<>(deduped.values());
+        binding.cardBillsAttention.setVisibility(View.VISIBLE);
+        BillCycleSummaryRow first = urgent.get(0);
+        if (urgent.size() == 1) {
+            if (first.getAmountPaisa() == null) {
+                binding.tvBillsAttentionTitle.setText(first.getBillName() + " · Amount needed");
+                binding.tvBillsAttentionSub.setText("Due " + NagareUiUtils.formatEpochDay(first.getDueEpochDay()) + " · Tap to enter this month's bill");
+                binding.tvBillsAttentionCta.setText("Enter");
+            } else {
+                String amt = NagareUiUtils.formatMoney(first.getRemainingToPayPaisa(), host.currentPrefs(), host.isPrivacyMasked(), true, false);
+                binding.tvBillsAttentionTitle.setText(first.getBillName() + " · " + amt);
+                binding.tvBillsAttentionSub.setText(BillDetailBottomSheet.friendlyStatus(first));
+                binding.tvBillsAttentionCta.setText("Pay");
+            }
+            binding.cardBillsAttention.setOnClickListener(v -> host.openBillCycleAction(first.getCycleId()));
+        } else {
+            binding.tvBillsAttentionTitle.setText(urgent.size() + " bills need attention");
+            binding.tvBillsAttentionSub.setText("Next: " + first.getBillName() + " (" + BillDetailBottomSheet.friendlyStatus(first) + ")");
+            binding.tvBillsAttentionCta.setText("View");
+            binding.cardBillsAttention.setOnClickListener(v -> host.navigateToVault(NagareHost.VAULT_BILLS));
         }
     }
 

@@ -18,7 +18,7 @@
             android:background="@color/nagare_bg"
             app:navigationIcon="@drawable/ic_arrow_back"
             app:navigationIconTint="@color/nagare_text_primary"
-            app:title="SMS Capture Hub"
+            app:title="Bank &amp; wallet messages"
             app:titleTextColor="@color/nagare_text_primary" />
 
         <!-- Pinned 3-tab Switcher -->
@@ -33,9 +33,9 @@
             app:selectionRequired="true"
             app:singleSelection="true">
 
-            <com.google.android.material.button.MaterialButton android:id="@+id/btnCapReview" style="@style/Widget.Nagare.ToggleButton" android:layout_width="0dp" android:layout_height="40dp" android:layout_weight="1" android:ellipsize="end" android:maxLines="1" android:text="Review" />
-            <com.google.android.material.button.MaterialButton android:id="@+id/btnCapRules" style="@style/Widget.Nagare.ToggleButton" android:layout_width="0dp" android:layout_height="40dp" android:layout_weight="1" android:ellipsize="end" android:maxLines="1" android:text="Rules" />
-            <com.google.android.material.button.MaterialButton android:id="@+id/btnCapSim" style="@style/Widget.Nagare.ToggleButton" android:layout_width="0dp" android:layout_height="40dp" android:layout_weight="1" android:ellipsize="end" android:maxLines="1" android:text="Simulator" />
+            <com.google.android.material.button.MaterialButton android:id="@+id/btnCapReview" style="@style/Widget.Nagare.ToggleButton" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:ellipsize="end" android:maxLines="1" android:text="To review" />
+            <com.google.android.material.button.MaterialButton android:id="@+id/btnCapRules" style="@style/Widget.Nagare.ToggleButton" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:ellipsize="end" android:maxLines="1" android:text="Rules" />
+            <com.google.android.material.button.MaterialButton android:id="@+id/btnCapSim" style="@style/Widget.Nagare.ToggleButton" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:ellipsize="end" android:maxLines="1" android:text="Test" />
         </com.google.android.material.button.MaterialButtonToggleGroup>
 
         <androidx.core.widget.NestedScrollView
@@ -99,7 +99,7 @@
                                     android:layout_width="0dp"
                                     android:layout_height="wrap_content"
                                     android:layout_weight="1"
-                                    android:text="Live Capture Status"
+                                    android:text="Automatic logging"
                                     android:textColor="@color/nagare_text_primary"
                                     android:textSize="15sp"
                                     android:textStyle="bold" />
@@ -111,7 +111,7 @@
                                     android:background="@drawable/bg_pill"
                                     android:paddingHorizontal="10dp"
                                     android:paddingVertical="4dp"
-                                    android:text="Setup Needed"
+                                    android:text="Needs setup"
                                     android:textSize="12sp"
                                     android:textStyle="bold" />
                             </LinearLayout>
@@ -124,13 +124,18 @@
 
                                 <com.google.android.material.button.MaterialButton
                                     android:id="@+id/btnAllowSms"
-                                    style="@style/Widget.Material3.Button.OutlinedButton"
+                                    style="@style/Widget.Nagare.CompactOutlinedButton"
                                     android:layout_width="0dp"
-                                    android:layout_height="48dp"
+                                    android:layout_height="wrap_content"
                                     android:layout_marginEnd="6dp"
                                     android:layout_weight="1"
+                                    android:ellipsize="end"
                                     android:maxLines="1"
-                                    android:paddingHorizontal="8dp"
+                                    android:minHeight="48dp"
+                                    android:paddingStart="8dp"
+                                    android:paddingLeft="8dp"
+                                    android:paddingEnd="8dp"
+                                    android:paddingRight="8dp"
                                     android:text="Allow SMS"
                                     android:textColor="@color/nagare_primary"
                                     app:cornerRadius="12dp"
@@ -138,20 +143,26 @@
 
                                 <com.google.android.material.button.MaterialButton
                                     android:id="@+id/btnAllowNotif"
-                                    style="@style/Widget.Material3.Button.OutlinedButton"
+                                    style="@style/Widget.Nagare.CompactOutlinedButton"
                                     android:layout_width="0dp"
-                                    android:layout_height="48dp"
+                                    android:layout_height="wrap_content"
                                     android:layout_marginStart="6dp"
                                     android:layout_weight="1"
+                                    android:ellipsize="end"
                                     android:maxLines="1"
-                                    android:paddingHorizontal="8dp"
-                                    android:text="App Alerts"
+                                    android:minHeight="48dp"
+                                    android:paddingStart="8dp"
+                                    android:paddingLeft="8dp"
+                                    android:paddingEnd="8dp"
+                                    android:paddingRight="8dp"
+                                    android:text="Allow app alerts"
                                     android:textColor="@color/nagare_primary"
                                     app:cornerRadius="12dp"
                                     app:strokeColor="@color/nagare_border" />
                             </LinearLayout>
 
                             <LinearLayout
+                                android:id="@+id/layoutPermTroubleshoot"
                                 android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="8dp"
@@ -162,15 +173,15 @@
                                     android:layout_width="0dp"
                                     android:layout_height="wrap_content"
                                     android:layout_weight="1"
-                                    android:text="Realme / Android 14+: allow Restricted Settings &amp; Battery Unrestricted in App Info."
+                                    android:text="If permissions can't be turned on on Android 14+, tap App Info → ⋮ → Allow restricted settings."
                                     android:textColor="@color/nagare_text_secondary"
                                     android:textSize="12sp" />
 
                                 <com.google.android.material.button.MaterialButton
                                     android:id="@+id/btnOpenAppInfo"
-                                    style="@style/Widget.Material3.Button.TextButton"
+                                    style="@style/Widget.Nagare.CompactTextButton"
                                     android:layout_width="wrap_content"
-                                    android:layout_height="40dp"
+                                    android:layout_height="wrap_content"
                                     android:text="App Info"
                                     android:textColor="@color/nagare_primary" />
                             </LinearLayout>
@@ -193,7 +204,7 @@
                             <TextView
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
-                                android:text="Scan Old SMS Inbox"
+                                android:text="Import past messages"
                                 android:textColor="@color/nagare_text_primary"
                                 android:textSize="15sp"
                                 android:textStyle="bold" />
@@ -202,7 +213,7 @@
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="2dp"
-                                android:text="Dry-run preview before importing (skips OTPs, promos &amp; duplicates)"
+                                android:text="Preview messages first — skips OTPs, ads, and duplicates"
                                 android:textColor="@color/nagare_text_secondary"
                                 android:textSize="12sp" />
 
@@ -212,9 +223,9 @@
                                 android:layout_marginTop="10dp"
                                 android:orientation="horizontal">
 
-                                <com.google.android.material.button.MaterialButton android:id="@+id/btnScan7" style="@style/Widget.Material3.Button.OutlinedButton" android:layout_width="0dp" android:layout_height="44dp" android:layout_marginEnd="6dp" android:layout_weight="1" android:paddingHorizontal="4dp" android:text="7 Days" android:textColor="@color/nagare_text_primary" app:cornerRadius="10dp" app:strokeColor="@color/nagare_border" />
-                                <com.google.android.material.button.MaterialButton android:id="@+id/btnScan30" style="@style/Widget.Material3.Button.OutlinedButton" android:layout_width="0dp" android:layout_height="44dp" android:layout_marginEnd="6dp" android:layout_weight="1" android:paddingHorizontal="4dp" android:text="30 Days" android:textColor="@color/nagare_text_primary" app:cornerRadius="10dp" app:strokeColor="@color/nagare_border" />
-                                <com.google.android.material.button.MaterialButton android:id="@+id/btnScan90" style="@style/Widget.Material3.Button.OutlinedButton" android:layout_width="0dp" android:layout_height="44dp" android:layout_weight="1" android:paddingHorizontal="4dp" android:text="90 Days" android:textColor="@color/nagare_text_primary" app:cornerRadius="10dp" app:strokeColor="@color/nagare_border" />
+                                <com.google.android.material.button.MaterialButton android:id="@+id/btnScan7" style="@style/Widget.Nagare.CompactOutlinedButton" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginEnd="6dp" android:layout_weight="1" android:ellipsize="end" android:maxLines="1" android:minHeight="44dp" android:paddingStart="4dp" android:paddingLeft="4dp" android:paddingEnd="4dp" android:paddingRight="4dp" android:text="7 Days" android:textColor="@color/nagare_text_primary" app:cornerRadius="10dp" app:strokeColor="@color/nagare_border" />
+                                <com.google.android.material.button.MaterialButton android:id="@+id/btnScan30" style="@style/Widget.Nagare.CompactOutlinedButton" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginEnd="6dp" android:layout_weight="1" android:ellipsize="end" android:maxLines="1" android:minHeight="44dp" android:paddingStart="4dp" android:paddingLeft="4dp" android:paddingEnd="4dp" android:paddingRight="4dp" android:text="30 Days" android:textColor="@color/nagare_text_primary" app:cornerRadius="10dp" app:strokeColor="@color/nagare_border" />
+                                <com.google.android.material.button.MaterialButton android:id="@+id/btnScan90" style="@style/Widget.Nagare.CompactOutlinedButton" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:ellipsize="end" android:maxLines="1" android:minHeight="44dp" android:paddingStart="4dp" android:paddingLeft="4dp" android:paddingEnd="4dp" android:paddingRight="4dp" android:text="90 Days" android:textColor="@color/nagare_text_primary" app:cornerRadius="10dp" app:strokeColor="@color/nagare_border" />
                             </LinearLayout>
 
                             <TextView
@@ -229,9 +240,10 @@
                             <com.google.android.material.button.MaterialButton
                                 android:id="@+id/btnImportBackfill"
                                 android:layout_width="match_parent"
-                                android:layout_height="48dp"
+                                android:layout_height="wrap_content"
                                 android:layout_marginTop="10dp"
-                                android:text="Import New Transactions"
+                                android:minHeight="48dp"
+                                android:text="Import new entries"
                                 android:textColor="@color/nagare_on_primary"
                                 android:visibility="gone"
                                 app:backgroundTint="@color/nagare_primary"
@@ -254,7 +266,7 @@
                         android:layout_height="wrap_content"
                         android:layout_marginBottom="8dp"
                         android:letterSpacing="0.08"
-                        android:text="BUILT-IN PAKISTANI PACK (V1)"
+                        android:text="BUILT-IN BANKS &amp; WALLETS"
                         android:textColor="@color/nagare_text_secondary"
                         android:textSize="12sp"
                         android:textStyle="bold" />
@@ -285,9 +297,9 @@
 
                         <com.google.android.material.button.MaterialButton
                             android:id="@+id/btnAddCustomRule"
-                            style="@style/Widget.Material3.Button.TextButton"
+                            style="@style/Widget.Nagare.CompactTextButton"
                             android:layout_width="wrap_content"
-                            android:layout_height="40dp"
+                            android:layout_height="wrap_content"
                             android:text="+ Add Rule"
                             android:textColor="@color/nagare_primary" />
                     </LinearLayout>
@@ -312,7 +324,7 @@
                         android:layout_height="wrap_content"
                         android:layout_marginHorizontal="16dp"
                         android:letterSpacing="0.08"
-                        android:text="LOAD PAKISTANI SAMPLE"
+                        android:text="TRY A SAMPLE MESSAGE"
                         android:textColor="@color/nagare_text_secondary"
                         android:textSize="12sp"
                         android:textStyle="bold" />
@@ -349,7 +361,7 @@
                                 style="@style/Widget.Material3.TextInputLayout.OutlinedBox.Dense"
                                 android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
-                                android:hint="Sender ID (e.g., 8079, 8558, 3737)">
+                                android:hint="Sender (e.g. 8079, 8558, 3737)">
 
                                 <com.google.android.material.textfield.TextInputEditText
                                     android:id="@+id/etSimSender"
@@ -363,7 +375,7 @@
                                 android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="10dp"
-                                android:hint="Raw SMS / Notification Body">
+                                android:hint="Message text">
 
                                 <com.google.android.material.textfield.TextInputEditText
                                     android:id="@+id/etSimBody"
@@ -383,8 +395,8 @@
                                 android:gravity="end"
                                 android:orientation="horizontal">
 
-                                <com.google.android.material.button.MaterialButton android:id="@+id/btnSimPaste" style="@style/Widget.Material3.Button.TextButton" android:layout_width="wrap_content" android:layout_height="40dp" android:text="Paste" android:textColor="@color/nagare_primary" />
-                                <com.google.android.material.button.MaterialButton android:id="@+id/btnSimClear" style="@style/Widget.Material3.Button.TextButton" android:layout_width="wrap_content" android:layout_height="40dp" android:text="Clear" android:textColor="@color/nagare_text_secondary" />
+                                <com.google.android.material.button.MaterialButton android:id="@+id/btnSimPaste" style="@style/Widget.Nagare.CompactTextButton" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Paste" android:textColor="@color/nagare_primary" />
+                                <com.google.android.material.button.MaterialButton android:id="@+id/btnSimClear" style="@style/Widget.Nagare.CompactTextButton" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Clear" android:textColor="@color/nagare_text_secondary" />
                             </LinearLayout>
                         </LinearLayout>
                     </com.google.android.material.card.MaterialCardView>
@@ -413,7 +425,7 @@
                                     android:layout_width="0dp"
                                     android:layout_height="wrap_content"
                                     android:layout_weight="1"
-                                    android:text="Parse Trace"
+                                    android:text="Test Result"
                                     android:textColor="@color/nagare_text_primary"
                                     android:textSize="15sp"
                                     android:textStyle="bold" />
@@ -442,9 +454,10 @@
                             <com.google.android.material.button.MaterialButton
                                 android:id="@+id/btnSimImport"
                                 android:layout_width="match_parent"
-                                android:layout_height="48dp"
+                                android:layout_height="wrap_content"
                                 android:layout_marginTop="12dp"
-                                android:text="Import to Live Ledger"
+                                android:minHeight="48dp"
+                                android:text="Add as entry"
                                 android:textColor="@color/nagare_on_primary"
                                 app:backgroundTint="@color/nagare_primary"
                                 app:cornerRadius="12dp" />

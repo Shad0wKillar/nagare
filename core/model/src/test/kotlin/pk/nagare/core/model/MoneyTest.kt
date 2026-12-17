@@ -15,6 +15,22 @@ class MoneyTest {
         assertEquals(-100_000L, Money.parseDecimal("-1000").amountPaisa)
         assertEquals(0L, Money.parseDecimal("0.00").amountPaisa)
         assertEquals(0L, Money.parseDecimal("-0.00").amountPaisa)
+        assertEquals(47L, Money.parseDecimal("0.47").amountPaisa)
+        assertEquals(47L, Money.parseDecimal(".47").amountPaisa)
+        assertEquals(-47L, Money.parseDecimal("-.47").amountPaisa)
+        assertEquals(1_200L, Money.parseDecimal("12.").amountPaisa)
+    }
+
+    @Test
+    fun parseUserInputHandlesShortcutsAndCurrencyPrefixes() {
+        assertEquals(47L, Money.parseUserInput("0.47").amountPaisa)
+        assertEquals(47L, Money.parseUserInput(".47").amountPaisa)
+        assertEquals(47L, Money.parseUserInput("0.470").amountPaisa)
+        assertEquals(47L, Money.parseUserInput("Rs. 0.47").amountPaisa)
+        assertEquals(14_500_050L, Money.parseUserInput("PKR 1,45,000.50").amountPaisa)
+        assertEquals(1_500_00L, Money.parseUserInput("1,500.").amountPaisa)
+        assertThrows(IllegalArgumentException::class.java) { Money.parseUserInput("0.475") }
+        assertThrows(IllegalArgumentException::class.java) { Money.parseUserInput(".") }
     }
 
     @Test

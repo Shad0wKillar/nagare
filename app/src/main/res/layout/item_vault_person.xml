@@ -4,7 +4,10 @@
     style="@style/Widget.Nagare.Card"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:layout_marginBottom="10dp">
+    android:layout_marginBottom="10dp"
+    android:clickable="true"
+    android:focusable="true"
+    android:foreground="?attr/selectableItemBackground">
 
     <LinearLayout
         android:layout_width="match_parent"
@@ -43,14 +46,10 @@
 
         <com.google.android.material.button.MaterialButton
             android:id="@+id/btnVaultSettle"
-            style="@style/Widget.Material3.Button.OutlinedButton"
+            style="@style/Widget.Nagare.CompactOutlinedButton"
             android:layout_width="wrap_content"
-            android:layout_height="40dp"
-            android:minWidth="0dp"
-            android:paddingHorizontal="14dp"
+            android:layout_height="wrap_content"
             android:text="Settle"
-            android:textColor="@color/nagare_primary"
-            app:cornerRadius="10dp"
-            app:strokeColor="@color/nagare_border" />
+            android:textColor="@color/nagare_primary" />
     </LinearLayout>
 </com.google.android.material.card.MaterialCardView>

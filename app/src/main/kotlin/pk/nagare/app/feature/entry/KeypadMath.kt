@@ -76,10 +76,10 @@ object KeypadMath {
         if (trimmed.isEmpty()) return Evaluation(expression = "", paisa = 0L, hasOperator = false)
 
         val cleaned = trimmed.trimEnd('+', '-', '.')
-        val hasTrailingToken = trimmed.endsWith('+') || trimmed.endsWith('-') || trimmed.endsWith('.')
-        if (cleaned.isEmpty()) return Evaluation(expression = trimmed, paisa = 0L, hasOperator = hasTrailingToken)
+        val hasTrailingOp = trimmed.endsWith('+') || trimmed.endsWith('-')
+        if (cleaned.isEmpty()) return Evaluation(expression = trimmed, paisa = 0L, hasOperator = hasTrailingOp)
 
-        val hasOperator = hasTrailingToken || cleaned.indexOfAny(charArrayOf('+', '-'), startIndex = 1) >= 0
+        val hasOperator = hasTrailingOp || cleaned.indexOfAny(charArrayOf('+', '-'), startIndex = 1) >= 0
 
         var total = 0L
         var sign = 1L
@@ -108,6 +108,44 @@ object KeypadMath {
         } catch (_: Exception) {
             return Evaluation(expression = trimmed, paisa = null, hasOperator = hasOperator, isError = true)
         }
+    }
+
+    /**
+     * Formats the live display string faithfully while typing decimals (no phantom ".40" or hidden ".0"):
+     * "" -> "Rs. 0", "0." -> "Rs. 0.", "0.0" -> "Rs. 0.0", "0.4" -> "Rs. 0.4", "0.47" -> "Rs. 0.47".
+     * For arithmetic expressions (e.g. "850+400.50"), displays the formatted evaluated total.
+     */
+    fun formatLiveDisplay(
+        expr: String,
+        groupingStyle: pk.nagare.core.model.NumberGroupingStyle,
+    ): String {
+        val eval = evaluate(expr)
+        if (eval.isError || eval.paisa == null) return "Invalid"
+        val trimmed = expr.trim()
+        if (trimmed.isEmpty()) return "${pk.nagare.core.model.MoneyFormatter.PKR_PREFIX}0"
+        if (!eval.hasOperator) {
+            val dotIdx = trimmed.indexOf('.')
+            if (dotIdx >= 0) {
+                val wholeStr = trimmed.substring(0, dotIdx).ifEmpty { "0" }
+                val fracStr = trimmed.substring(dotIdx + 1)
+                val wholePaisa = (wholeStr.toLongOrNull() ?: 0L) * 100L
+                val wholeFormatted = pk.nagare.core.model.MoneyFormatter.format(
+                    amountPaisa = wholePaisa,
+                    showPlusForPositive = false,
+                    showZeroDecimals = false,
+                    groupingStyle = groupingStyle,
+                    currencyCode = Money.DEFAULT_CURRENCY,
+                )
+                return "$wholeFormatted.$fracStr"
+            }
+        }
+        return pk.nagare.core.model.MoneyFormatter.format(
+            amountPaisa = eval.paisa,
+            showPlusForPositive = false,
+            showZeroDecimals = false,
+            groupingStyle = groupingStyle,
+            currencyCode = Money.DEFAULT_CURRENCY,
+        )
     }
 
     private fun currentTerm(expr: String): String {

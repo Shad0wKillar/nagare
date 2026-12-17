@@ -48,7 +48,7 @@ object CsvExporter {
                         amtPkr, // Numeric cells stay raw so negative balances remain numeric in Excel/Sheets
                         feePkr,
                         row.amountPaisa.toString(),
-                        csvTextCell(row.accountName),
+                        csvTextCell(row.accountName ?: "Paid directly"),
                         csvTextCell(row.counterAccountName.orEmpty()),
                         csvTextCell(row.categoryName.orEmpty()),
                         csvTextCell(row.personName.orEmpty()),

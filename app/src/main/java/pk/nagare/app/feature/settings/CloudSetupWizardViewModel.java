@@ -67,9 +67,9 @@ public final class CloudSetupWizardViewModel extends ViewModel {
         public static UiState initial() {
             return new UiState(
                     false,
-                    "Verify & Connect R2 Vault",
-                    "Verify & Connect Worker",
-                    "Derive & Save Encryption Key",
+                    "Connect storage",
+                    "Connect server",
+                    "Save password",
                     null,
                     null,
                     null,
@@ -82,6 +82,7 @@ public final class CloudSetupWizardViewModel extends ViewModel {
     }
 
     private final MutableLiveData<UiState> uiState = new MutableLiveData<>(UiState.initial());
+    private boolean cleared = false;
 
     @NonNull
     public LiveData<UiState> getUiState() {
@@ -170,9 +171,9 @@ public final class CloudSetupWizardViewModel extends ViewModel {
         if (c.busy) return;
         uiState.setValue(new UiState(
                 true,
-                "Verifying R2 read & write...",
-                "Verify & Connect Worker",
-                "Derive & Save Encryption Key",
+                "Checking connection...",
+                "Connect server",
+                "Save password",
                 null,
                 null,
                 c.pendingRecoveryKey,
@@ -188,33 +189,35 @@ public final class CloudSetupWizardViewModel extends ViewModel {
                 accessKeyId,
                 secretKey,
                 probe -> {
+                    if (cleared) return;
                     UiState cur = current();
                     int count = probe.getUsage().getSnapshots().getCommitted();
-                    String status = "Connected to your Cloudflare R2 bucket '" + bucket + "' (" + count
-                            + (count == 1 ? " encrypted backup found)." : " encrypted backups found).");
+                    String status = "Connected to '" + bucket + "' (" + count
+                            + (count == 1 ? " backup found)." : " backups found).");
                     List<String> warnings = probe.getWarnings();
-                    String warn = warnings.isEmpty() ? null : "Security notice: " + String.join("\n", warnings);
+                    String warn = warnings.isEmpty() ? null : "Notice: " + String.join("\n", warnings);
                     uiState.setValue(new UiState(
                             false,
-                            "Verify & Connect R2 Vault",
-                            "Verify & Connect Worker",
-                            "Derive & Save Encryption Key",
+                            "Connect storage",
+                            "Connect server",
+                            "Save password",
                             status,
                             warn,
                             cur.pendingRecoveryKey,
                             cur.selectedDirectR2,
-                            "Cloudflare R2 vault verified and connected",
+                            "Cloud storage connected",
                             true,
                             false
                     ));
                 },
                 err -> {
+                    if (cleared) return;
                     UiState cur = current();
                     uiState.setValue(new UiState(
                             false,
-                            "Verify & Connect R2 Vault",
-                            "Verify & Connect Worker",
-                            "Derive & Save Encryption Key",
+                            "Connect storage",
+                            "Connect server",
+                            "Save password",
                             null,
                             err,
                             cur.pendingRecoveryKey,
@@ -236,9 +239,9 @@ public final class CloudSetupWizardViewModel extends ViewModel {
         if (c.busy) return;
         uiState.setValue(new UiState(
                 true,
-                "Verify & Connect R2 Vault",
-                "Verifying Worker...",
-                "Derive & Save Encryption Key",
+                "Connect storage",
+                "Checking server...",
+                "Save password",
                 null,
                 null,
                 c.pendingRecoveryKey,
@@ -252,31 +255,33 @@ public final class CloudSetupWizardViewModel extends ViewModel {
                 workerUrl,
                 token,
                 usage -> {
+                    if (cleared) return;
                     UiState cur = current();
                     int count = usage.getSnapshots().getCommitted();
-                    String status = "Connected to your Cloudflare Sync Worker (" + count
-                            + (count == 1 ? " encrypted backup stored)." : " encrypted backups stored).");
+                    String status = "Connected to your backup server (" + count
+                            + (count == 1 ? " backup stored)." : " backups stored).");
                     uiState.setValue(new UiState(
                             false,
-                            "Verify & Connect R2 Vault",
-                            "Verify & Connect Worker",
-                            "Derive & Save Encryption Key",
+                            "Connect storage",
+                            "Connect server",
+                            "Save password",
                             status,
                             null,
                             cur.pendingRecoveryKey,
                             cur.selectedDirectR2,
-                            "Cloudflare Sync Worker verified and connected",
+                            "Backup server connected",
                             false,
                             true
                     ));
                 },
                 err -> {
+                    if (cleared) return;
                     UiState cur = current();
                     uiState.setValue(new UiState(
                             false,
-                            "Verify & Connect R2 Vault",
-                            "Verify & Connect Worker",
-                            "Derive & Save Encryption Key",
+                            "Connect storage",
+                            "Connect server",
+                            "Save password",
                             null,
                             err,
                             cur.pendingRecoveryKey,
@@ -294,9 +299,9 @@ public final class CloudSetupWizardViewModel extends ViewModel {
         if (c.busy) return;
         uiState.setValue(new UiState(
                 true,
-                "Verify & Connect R2 Vault",
-                "Verify & Connect Worker",
-                "Deriving 256-bit key...",
+                "Connect storage",
+                "Connect server",
+                "Saving password...",
                 c.statusMessage,
                 c.warningMessage,
                 null,
@@ -309,12 +314,13 @@ public final class CloudSetupWizardViewModel extends ViewModel {
         bridge.setCloudPassphrase(
                 passphrase,
                 recoveryKey -> {
+                    if (cleared) return;
                     UiState cur = current();
                     uiState.setValue(new UiState(
                             false,
-                            "Verify & Connect R2 Vault",
-                            "Verify & Connect Worker",
-                            "Derive & Save Encryption Key",
+                            "Connect storage",
+                            "Connect server",
+                            "Save password",
                             cur.statusMessage,
                             cur.warningMessage,
                             recoveryKey,
@@ -325,12 +331,13 @@ public final class CloudSetupWizardViewModel extends ViewModel {
                     ));
                 },
                 err -> {
+                    if (cleared) return;
                     UiState cur = current();
                     uiState.setValue(new UiState(
                             false,
-                            "Verify & Connect R2 Vault",
-                            "Verify & Connect Worker",
-                            "Derive & Save Encryption Key",
+                            "Connect storage",
+                            "Connect server",
+                            "Save password",
                             cur.statusMessage,
                             cur.warningMessage,
                             null,
@@ -345,6 +352,7 @@ public final class CloudSetupWizardViewModel extends ViewModel {
 
     @Override
     protected void onCleared() {
+        cleared = true;
         // Clear any pending unacknowledged recovery key from memory when wizard exits
         uiState.setValue(UiState.initial());
         super.onCleared();

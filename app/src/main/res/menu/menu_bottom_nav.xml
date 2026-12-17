@@ -7,7 +7,7 @@
     <item
         android:id="@+id/nav_ledger"
         android:icon="@drawable/ic_ledger"
-        android:title="Ledger" />
+        android:title="Activity" />
     <item
         android:id="@+id/nav_insights"
         android:icon="@drawable/ic_insights"

@@ -8,12 +8,19 @@ import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
 import pk.nagare.core.database.entity.AccountBalanceObservationEntity
 import pk.nagare.core.database.entity.AccountEntity
+import pk.nagare.core.database.entity.BillCycleEntity
+import pk.nagare.core.database.entity.BillEntity
+import pk.nagare.core.database.entity.BillJournalLinkEntity
+import pk.nagare.core.database.entity.BillShareEntity
 import pk.nagare.core.database.entity.CapturedEventTransactionLinkEntity
 import pk.nagare.core.database.entity.CategoryEntity
 import pk.nagare.core.database.entity.IouAllocationEntity
+import pk.nagare.core.database.entity.IouInstallmentEntity
+import pk.nagare.core.database.entity.IouPlanEntity
 import pk.nagare.core.database.entity.LedgerAccountEntity
 import pk.nagare.core.database.entity.PendingVoiceJobEntity
 import pk.nagare.core.database.entity.PersonEntity
+import pk.nagare.core.database.entity.PersonNoteEntity
 import pk.nagare.core.database.entity.PostingEntity
 import pk.nagare.core.database.entity.RawCapturedEventEntity
 import pk.nagare.core.database.entity.SmsRuleEntity
@@ -26,6 +33,7 @@ data class AccountWithBalanceRow(
     val ledgerAccountId: String,
     val name: String,
     val kind: String,
+    val providerLabel: String?,
     val currencyCode: String,
     val bookClass: String,
     val openingBalancePaisa: Long,
@@ -84,8 +92,10 @@ data class PersonBalanceRow(
     val id: String,
     val displayName: String,
     val normalizedPhone: String?,
+    val notes: String?,
     val receivablePaisa: Long,
     val payablePaisa: Long,
+    val heldForBillsPaisa: Long,
     val lastActivityEpochMs: Long?,
 ) {
     /** Positive = they owe you; Negative = you owe them. */
@@ -98,7 +108,7 @@ data class OpenIouRow(
     val amountPaisa: Long,
     val settledPaisa: Long,
     val remainingPaisa: Long,
-    val accountName: String,
+    val accountName: String?,
     val note: String?,
     val occurredAtEpochMs: Long,
 )
@@ -107,14 +117,16 @@ data class TransactionSummaryRow(
     val id: String,
     val type: String?,
     val entryKind: String,
-    val accountId: String,
-    val accountName: String,
+    val accountId: String?,
+    val accountName: String?,
     val counterAccountId: String?,
     val counterAccountName: String?,
     val amountPaisa: Long,
     val feePaisa: Long,
     val feeTreatment: String,
     val accountSignedDeltaPaisa: Long, // Signed delta on primary accountId (>0 inflow/repaid, <0 outflow/paid)
+    val expensePaisa: Long, // Posting-derived personal expense total (principal + fee)
+    val incomePaisa: Long, // Posting-derived personal income total
     val currencyCode: String,
     val categoryId: String?,
     val categoryName: String?,
@@ -128,7 +140,12 @@ data class TransactionSummaryRow(
     val source: String,
     val rawMessageId: String?,
     val externalRefId: String?,
+    val relatedTransactionId: String?,
     val occurredAtEpochMs: Long,
+    val revision: Long,
+    val billCycleId: String?,
+    val billName: String?,
+    val hasInstallmentPlan: Boolean,
 )
 
 data class AccountLedgerEntryRow(
@@ -178,6 +195,7 @@ interface AccountDao {
             a.ledgerAccountId AS ledgerAccountId,
             a.name AS name,
             a.kind AS kind,
+            a.providerLabel AS providerLabel,
             a.currencyCode AS currencyCode,
             la.bookClass AS bookClass,
             a.openingBalancePaisa AS openingBalancePaisa,
@@ -298,6 +316,7 @@ interface PersonDao {
             pe.id AS id,
             pe.displayName AS displayName,
             pe.normalizedPhone AS normalizedPhone,
+            pe.notes AS notes,
             COALESCE((
                 SELECT SUM(p.signedPaisa)
                 FROM postings p
@@ -316,6 +335,44 @@ interface PersonDao {
                   AND t.deletedAtEpochMs IS NULL
                   AND t.isSandbox = 0
             ), 0) AS payablePaisa,
+            COALESCE((
+                SELECT SUM(
+                    MIN(
+                        MAX(0, COALESCE((
+                            SELECT SUM(CASE WHEN l.role = 'ADVANCE' THEN t.amountPaisa ELSE -t.amountPaisa END)
+                            FROM bill_journal_links l
+                            INNER JOIN transactions t ON t.id = l.transactionId
+                            WHERE l.cycleId = bc.id
+                              AND t.personId = pe.id
+                              AND l.role IN ('ADVANCE', 'ADVANCE_REFUND')
+                              AND t.ledgerState = 'POSTED'
+                              AND t.deletedAtEpochMs IS NULL
+                              AND t.isSandbox = 0
+                        ), 0)),
+                        MAX(0, -COALESCE((
+                            SELECT SUM(p.signedPaisa)
+                            FROM postings p
+                            INNER JOIN transactions pt ON pt.id = p.transactionId
+                            WHERE p.ledgerAccountId = bc.clearingLedgerAccountId
+                              AND pt.ledgerState = 'POSTED'
+                              AND pt.deletedAtEpochMs IS NULL
+                              AND pt.isSandbox = 0
+                        ), 0))
+                    )
+                )
+                FROM bill_cycles bc
+                WHERE bc.deletedAtEpochMs IS NULL
+                  AND EXISTS (
+                      SELECT 1 FROM bill_journal_links l2
+                      INNER JOIN transactions t2 ON t2.id = l2.transactionId
+                      WHERE l2.cycleId = bc.id
+                        AND t2.personId = pe.id
+                        AND l2.role = 'ADVANCE'
+                        AND t2.ledgerState = 'POSTED'
+                        AND t2.deletedAtEpochMs IS NULL
+                        AND t2.isSandbox = 0
+                  )
+            ), 0) AS heldForBillsPaisa,
             (
                 SELECT MAX(t.occurredAtEpochMs)
                 FROM transactions t
@@ -368,8 +425,17 @@ interface TransactionDao {
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertIouAllocation(entity: IouAllocationEntity)
 
+    @Query("DELETE FROM iou_allocations WHERE settlementTransactionId = :settlementId")
+    suspend fun deleteIouAllocationsForSettlement(settlementId: String)
+
     @Query("SELECT * FROM iou_allocations WHERE settlementTransactionId = :settlementId")
     suspend fun findIouAllocationsForSettlement(settlementId: String): List<IouAllocationEntity>
+
+    @Query("SELECT * FROM iou_allocations WHERE originTransactionId = :originId")
+    suspend fun findIouAllocationsForOrigin(originId: String): List<IouAllocationEntity>
+
+    @Query("SELECT COUNT(*) FROM transactions WHERE accountId = :accountId OR counterAccountId = :accountId")
+    suspend fun countTransactionsForAccount(accountId: String): Int
 
     @Query("SELECT * FROM transactions WHERE commandId = :commandId LIMIT 1")
     suspend fun findByCommandId(commandId: String): TransactionEntity?
@@ -451,9 +517,9 @@ interface TransactionDao {
             t.note AS note,
             t.occurredAtEpochMs AS occurredAtEpochMs
         FROM transactions t
-        INNER JOIN accounts a ON a.id = t.accountId
+        LEFT JOIN accounts a ON a.id = t.accountId
         LEFT JOIN iou_allocations ia ON ia.originTransactionId = t.id
-        LEFT JOIN transactions s ON s.id = ia.settlementTransactionId AND s.ledgerState = 'POSTED' AND s.deletedAtEpochMs IS NULL
+        LEFT JOIN transactions s ON s.id = ia.settlementTransactionId AND s.ledgerState = 'POSTED' AND s.deletedAtEpochMs IS NULL AND s.isSandbox = 0
         WHERE t.personId = :personId
           AND t.type IN ('IOU_GIVEN', 'IOU_RECEIVED')
           AND t.ledgerState = 'POSTED'
@@ -494,6 +560,16 @@ interface TransactionDao {
                 SELECT SUM(p.signedPaisa) FROM postings p
                 WHERE p.transactionId = t.id AND p.ledgerAccountId = a.ledgerAccountId
             ), 0) AS accountSignedDeltaPaisa,
+            COALESCE((
+                SELECT SUM(p.signedPaisa) FROM postings p
+                INNER JOIN ledger_accounts la ON la.id = p.ledgerAccountId
+                WHERE p.transactionId = t.id AND la.bookClass = 'EXPENSE'
+            ), 0) AS expensePaisa,
+            COALESCE((
+                SELECT SUM(-p.signedPaisa) FROM postings p
+                INNER JOIN ledger_accounts la ON la.id = p.ledgerAccountId
+                WHERE p.transactionId = t.id AND la.bookClass = 'INCOME'
+            ), 0) AS incomePaisa,
             t.currencyCode AS currencyCode,
             t.categoryId AS categoryId,
             c.name AS categoryName,
@@ -507,12 +583,87 @@ interface TransactionDao {
             t.source AS source,
             t.rawMessageId AS rawMessageId,
             t.externalRefId AS externalRefId,
-            t.occurredAtEpochMs AS occurredAtEpochMs
+            t.relatedTransactionId AS relatedTransactionId,
+            t.occurredAtEpochMs AS occurredAtEpochMs,
+            t.revision AS revision,
+            bjl.cycleId AS billCycleId,
+            b.name AS billName,
+            CASE WHEN EXISTS (
+                SELECT 1 FROM iou_plans ip
+                WHERE ip.originTransactionId = t.id AND ip.deletedAtEpochMs IS NULL
+            ) THEN 1 ELSE 0 END AS hasInstallmentPlan
         FROM transactions t
-        INNER JOIN accounts a ON a.id = t.accountId
+        LEFT JOIN accounts a ON a.id = t.accountId
         LEFT JOIN accounts ca ON ca.id = t.counterAccountId
         LEFT JOIN categories c ON c.id = t.categoryId
         LEFT JOIN people pe ON pe.id = t.personId
+        LEFT JOIN bill_journal_links bjl ON bjl.transactionId = t.id
+        LEFT JOIN bill_cycles bc ON bc.id = bjl.cycleId
+        LEFT JOIN bills b ON b.id = bc.billId
+        WHERE t.id = :transactionId
+          AND t.deletedAtEpochMs IS NULL
+        LIMIT 1
+        """,
+    )
+    fun observeTransactionSummaryById(transactionId: String): Flow<TransactionSummaryRow?>
+
+    @Query(
+        """
+        SELECT
+            t.id AS id,
+            t.type AS type,
+            t.entryKind AS entryKind,
+            t.accountId AS accountId,
+            a.name AS accountName,
+            t.counterAccountId AS counterAccountId,
+            ca.name AS counterAccountName,
+            t.amountPaisa AS amountPaisa,
+            t.feePaisa AS feePaisa,
+            t.feeTreatment AS feeTreatment,
+            COALESCE((
+                SELECT SUM(p.signedPaisa) FROM postings p
+                WHERE p.transactionId = t.id AND p.ledgerAccountId = a.ledgerAccountId
+            ), 0) AS accountSignedDeltaPaisa,
+            COALESCE((
+                SELECT SUM(p.signedPaisa) FROM postings p
+                INNER JOIN ledger_accounts la ON la.id = p.ledgerAccountId
+                WHERE p.transactionId = t.id AND la.bookClass = 'EXPENSE'
+            ), 0) AS expensePaisa,
+            COALESCE((
+                SELECT SUM(-p.signedPaisa) FROM postings p
+                INNER JOIN ledger_accounts la ON la.id = p.ledgerAccountId
+                WHERE p.transactionId = t.id AND la.bookClass = 'INCOME'
+            ), 0) AS incomePaisa,
+            t.currencyCode AS currencyCode,
+            t.categoryId AS categoryId,
+            c.name AS categoryName,
+            c.colorToken AS categoryColorToken,
+            c.iconToken AS categoryIconToken,
+            t.personId AS personId,
+            COALESCE(pe.displayName, t.personName) AS personName,
+            t.merchant AS merchant,
+            t.note AS note,
+            t.needsNote AS needsNote,
+            t.source AS source,
+            t.rawMessageId AS rawMessageId,
+            t.externalRefId AS externalRefId,
+            t.relatedTransactionId AS relatedTransactionId,
+            t.occurredAtEpochMs AS occurredAtEpochMs,
+            t.revision AS revision,
+            bjl.cycleId AS billCycleId,
+            b.name AS billName,
+            CASE WHEN EXISTS (
+                SELECT 1 FROM iou_plans ip
+                WHERE ip.originTransactionId = t.id AND ip.deletedAtEpochMs IS NULL
+            ) THEN 1 ELSE 0 END AS hasInstallmentPlan
+        FROM transactions t
+        LEFT JOIN accounts a ON a.id = t.accountId
+        LEFT JOIN accounts ca ON ca.id = t.counterAccountId
+        LEFT JOIN categories c ON c.id = t.categoryId
+        LEFT JOIN people pe ON pe.id = t.personId
+        LEFT JOIN bill_journal_links bjl ON bjl.transactionId = t.id
+        LEFT JOIN bill_cycles bc ON bc.id = bjl.cycleId
+        LEFT JOIN bills b ON b.id = bc.billId
         WHERE t.needsNote = 1
           AND t.ledgerState = 'POSTED'
           AND t.deletedAtEpochMs IS NULL
@@ -540,6 +691,16 @@ interface TransactionDao {
                 SELECT SUM(p.signedPaisa) FROM postings p
                 WHERE p.transactionId = t.id AND p.ledgerAccountId = a.ledgerAccountId
             ), 0) AS accountSignedDeltaPaisa,
+            COALESCE((
+                SELECT SUM(p.signedPaisa) FROM postings p
+                INNER JOIN ledger_accounts la ON la.id = p.ledgerAccountId
+                WHERE p.transactionId = t.id AND la.bookClass = 'EXPENSE'
+            ), 0) AS expensePaisa,
+            COALESCE((
+                SELECT SUM(-p.signedPaisa) FROM postings p
+                INNER JOIN ledger_accounts la ON la.id = p.ledgerAccountId
+                WHERE p.transactionId = t.id AND la.bookClass = 'INCOME'
+            ), 0) AS incomePaisa,
             t.currencyCode AS currencyCode,
             t.categoryId AS categoryId,
             c.name AS categoryName,
@@ -553,18 +714,50 @@ interface TransactionDao {
             t.source AS source,
             t.rawMessageId AS rawMessageId,
             t.externalRefId AS externalRefId,
-            t.occurredAtEpochMs AS occurredAtEpochMs
+            t.relatedTransactionId AS relatedTransactionId,
+            t.occurredAtEpochMs AS occurredAtEpochMs,
+            t.revision AS revision,
+            bjl.cycleId AS billCycleId,
+            b.name AS billName,
+            CASE WHEN EXISTS (
+                SELECT 1 FROM iou_plans ip
+                WHERE ip.originTransactionId = t.id AND ip.deletedAtEpochMs IS NULL
+            ) THEN 1 ELSE 0 END AS hasInstallmentPlan
         FROM transactions t
-        INNER JOIN accounts a ON a.id = t.accountId
+        LEFT JOIN accounts a ON a.id = t.accountId
         LEFT JOIN accounts ca ON ca.id = t.counterAccountId
         LEFT JOIN categories c ON c.id = t.categoryId
         LEFT JOIN people pe ON pe.id = t.personId
+        LEFT JOIN bill_journal_links bjl ON bjl.transactionId = t.id
+        LEFT JOIN bill_cycles bc ON bc.id = bjl.cycleId
+        LEFT JOIN bills b ON b.id = bc.billId
         WHERE t.ledgerState = 'POSTED'
           AND t.deletedAtEpochMs IS NULL
           AND t.isSandbox = 0
-          AND (:includeAdjustments = 1 OR t.entryKind = 'BUSINESS')
-          AND (:accountId IS NULL OR t.accountId = :accountId OR t.counterAccountId = :accountId)
-          AND (:type IS NULL OR t.type = :type)
+          AND (
+              (:includeAdjustments = 1 AND :includeInternalAllocations = 1)
+              OR (:includeAdjustments = 1 AND t.entryKind IN ('BUSINESS', 'OPENING', 'ADJUSTMENT'))
+              OR (:includeInternalAllocations = 1 AND t.entryKind IN ('BUSINESS', 'BILL_ALLOCATION'))
+              OR t.entryKind = 'BUSINESS'
+          )
+          AND (
+              :accountId IS NULL
+              OR t.accountId = :accountId
+              OR t.counterAccountId = :accountId
+              OR (
+                  :includeInternalAllocations = 1
+                  AND t.relatedTransactionId IS NOT NULL
+                  AND EXISTS (
+                      SELECT 1 FROM transactions rt
+                      WHERE rt.id = t.relatedTransactionId AND rt.accountId = :accountId
+                  )
+              )
+          )
+          AND (:type IS NULL
+               OR (:type = 'IOU_ALL' AND t.type IN ('IOU_GIVEN', 'IOU_RECEIVED', 'IOU_SETTLEMENT'))
+               OR (:type = 'BILLS_ALL' AND t.type IN ('BILL_PAYMENT', 'BILL_EXPENSE', 'BILL_ADVANCE'))
+               OR (:type = 'OPENING_ADJ' AND t.entryKind IN ('OPENING', 'ADJUSTMENT'))
+               OR t.type = :type)
           AND (
               :categoryId IS NULL
               OR t.categoryId = :categoryId
@@ -583,9 +776,10 @@ interface TransactionDao {
               OR COALESCE(t.merchant, '') LIKE '%' || :escapedSearchQuery || '%' ESCAPE '\'
               OR COALESCE(pe.displayName, COALESCE(t.personName, '')) LIKE '%' || :escapedSearchQuery || '%' ESCAPE '\'
               OR COALESCE(c.name, '') LIKE '%' || :escapedSearchQuery || '%' ESCAPE '\'
-              OR a.name LIKE '%' || :escapedSearchQuery || '%' ESCAPE '\'
+              OR COALESCE(a.name, '') LIKE '%' || :escapedSearchQuery || '%' ESCAPE '\'
               OR COALESCE(ca.name, '') LIKE '%' || :escapedSearchQuery || '%' ESCAPE '\'
               OR COALESCE(t.externalRefId, '') LIKE '%' || :escapedSearchQuery || '%' ESCAPE '\'
+              OR COALESCE(b.name, '') LIKE '%' || :escapedSearchQuery || '%' ESCAPE '\'
           )
         ORDER BY t.occurredAtEpochMs DESC, t.id DESC
         LIMIT :limit
@@ -598,6 +792,7 @@ interface TransactionDao {
         personId: String? = null,
         needsNoteOnly: Boolean = false,
         includeAdjustments: Boolean = false,
+        includeInternalAllocations: Boolean = false,
         startEpochMs: Long? = null,
         endExclusiveEpochMs: Long? = null,
         escapedSearchQuery: String? = null,
@@ -663,7 +858,7 @@ interface TransactionDao {
                   AND p.occurredAtEpochMs < :endExclusiveEpochMs
                   AND (
                       :accountId IS NULL
-                      OR (p.component != 'FEE' AND t.accountId = :accountId)
+                      OR (p.component != 'FEE' AND (t.accountId = :accountId OR (t.accountId IS NULL AND t.relatedTransactionId IS NOT NULL AND EXISTS (SELECT 1 FROM transactions rt WHERE rt.id = t.relatedTransactionId AND rt.accountId = :accountId))))
                       OR (p.component = 'FEE' AND t.feeTreatment != 'WITHHELD_FROM_DESTINATION' AND t.accountId = :accountId)
                       OR (p.component = 'FEE' AND t.feeTreatment = 'WITHHELD_FROM_DESTINATION' AND COALESCE(t.counterAccountId, t.accountId) = :accountId)
                   )
@@ -704,7 +899,7 @@ interface TransactionDao {
           AND p.occurredAtEpochMs < :endExclusiveEpochMs
           AND (
               :accountId IS NULL
-              OR (p.component != 'FEE' AND t.accountId = :accountId)
+              OR (p.component != 'FEE' AND (t.accountId = :accountId OR (t.accountId IS NULL AND t.relatedTransactionId IS NOT NULL AND EXISTS (SELECT 1 FROM transactions rt WHERE rt.id = t.relatedTransactionId AND rt.accountId = :accountId))))
               OR (p.component = 'FEE' AND t.feeTreatment != 'WITHHELD_FROM_DESTINATION' AND t.accountId = :accountId)
               OR (p.component = 'FEE' AND t.feeTreatment = 'WITHHELD_FROM_DESTINATION' AND COALESCE(t.counterAccountId, t.accountId) = :accountId)
           )
@@ -736,7 +931,7 @@ interface TransactionDao {
           AND p.occurredAtEpochMs < :endExclusiveEpochMs
           AND (
               :accountId IS NULL
-              OR (p.component != 'FEE' AND t.accountId = :accountId)
+              OR (p.component != 'FEE' AND (t.accountId = :accountId OR (t.accountId IS NULL AND t.relatedTransactionId IS NOT NULL AND EXISTS (SELECT 1 FROM transactions rt WHERE rt.id = t.relatedTransactionId AND rt.accountId = :accountId))))
               OR (p.component = 'FEE' AND t.feeTreatment != 'WITHHELD_FROM_DESTINATION' AND t.accountId = :accountId)
               OR (p.component = 'FEE' AND t.feeTreatment = 'WITHHELD_FROM_DESTINATION' AND COALESCE(t.counterAccountId, t.accountId) = :accountId)
           )
@@ -773,7 +968,7 @@ interface TransactionDao {
           AND p.occurredAtEpochMs < :endExclusiveEpochMs
           AND (
               :accountId IS NULL
-              OR (p.component != 'FEE' AND t.accountId = :accountId)
+              OR (p.component != 'FEE' AND (t.accountId = :accountId OR (t.accountId IS NULL AND t.relatedTransactionId IS NOT NULL AND EXISTS (SELECT 1 FROM transactions rt WHERE rt.id = t.relatedTransactionId AND rt.accountId = :accountId))))
               OR (p.component = 'FEE' AND t.feeTreatment != 'WITHHELD_FROM_DESTINATION' AND t.accountId = :accountId)
               OR (p.component = 'FEE' AND t.feeTreatment = 'WITHHELD_FROM_DESTINATION' AND COALESCE(t.counterAccountId, t.accountId) = :accountId)
           )
@@ -806,7 +1001,7 @@ interface TransactionDao {
           AND t.isSandbox = 0
           AND p.occurredAtEpochMs >= :startEpochMs
           AND p.occurredAtEpochMs < :endExclusiveEpochMs
-          AND (:accountId IS NULL OR t.accountId = :accountId)
+          AND (:accountId IS NULL OR t.accountId = :accountId OR (t.accountId IS NULL AND t.relatedTransactionId IS NOT NULL AND EXISTS (SELECT 1 FROM transactions rt WHERE rt.id = t.relatedTransactionId AND rt.accountId = :accountId)))
           AND TRIM(COALESCE(NULLIF(t.merchant, ''), NULLIF(t.note, ''))) != ''
         GROUP BY merchantKey
         HAVING totalPaisa > 0
@@ -831,6 +1026,7 @@ interface TransactionDao {
         FROM transactions t
         LEFT JOIN people pe ON pe.id = t.personId
         WHERE t.personId IS NOT NULL
+          AND t.entryKind != 'BILL_ALLOCATION'
           AND t.ledgerState = 'POSTED'
           AND t.deletedAtEpochMs IS NULL
           AND t.isSandbox = 0
@@ -942,8 +1138,50 @@ interface BackupDao {
     @Query("SELECT * FROM sms_rules ORDER BY id ASC")
     suspend fun getAllSmsRules(): List<SmsRuleEntity>
 
+    @Query("SELECT * FROM iou_plans ORDER BY originTransactionId ASC")
+    suspend fun getAllIouPlans(): List<IouPlanEntity>
+
+    @Query("SELECT * FROM iou_installments ORDER BY originTransactionId ASC, installmentNo ASC")
+    suspend fun getAllIouInstallments(): List<IouInstallmentEntity>
+
+    @Query("SELECT * FROM person_notes ORDER BY id ASC")
+    suspend fun getAllPersonNotes(): List<PersonNoteEntity>
+
+    @Query("SELECT * FROM bills ORDER BY id ASC")
+    suspend fun getAllBills(): List<BillEntity>
+
+    @Query("SELECT * FROM bill_cycles ORDER BY billId ASC, scheduledDueEpochDay ASC, id ASC")
+    suspend fun getAllBillCycles(): List<BillCycleEntity>
+
+    @Query("SELECT * FROM bill_shares ORDER BY cycleId ASC, personId ASC, id ASC")
+    suspend fun getAllBillShares(): List<BillShareEntity>
+
+    @Query("SELECT * FROM bill_journal_links ORDER BY transactionId ASC")
+    suspend fun getAllBillJournalLinks(): List<BillJournalLinkEntity>
+
     @Query("UPDATE transactions SET ledgerState = 'DRAFT'")
     suspend fun demoteAllTransactionsToDraft()
+
+    @Query("DELETE FROM bill_journal_links")
+    suspend fun clearBillJournalLinks()
+
+    @Query("DELETE FROM bill_shares")
+    suspend fun clearBillShares()
+
+    @Query("DELETE FROM bill_cycles")
+    suspend fun clearBillCycles()
+
+    @Query("DELETE FROM bills")
+    suspend fun clearBills()
+
+    @Query("DELETE FROM iou_installments")
+    suspend fun clearIouInstallments()
+
+    @Query("DELETE FROM iou_plans")
+    suspend fun clearIouPlans()
+
+    @Query("DELETE FROM person_notes")
+    suspend fun clearPersonNotes()
 
     @Query("DELETE FROM iou_allocations")
     suspend fun clearIouAllocations()
@@ -1007,6 +1245,27 @@ interface BackupDao {
 
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertIouAllocations(entities: List<IouAllocationEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertIouPlans(entities: List<IouPlanEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertIouInstallments(entities: List<IouInstallmentEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertPersonNotes(entities: List<PersonNoteEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertBills(entities: List<BillEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertBillCycles(entities: List<BillCycleEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertBillShares(entities: List<BillShareEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertBillJournalLinks(entities: List<BillJournalLinkEntity>)
 
     @Query("UPDATE transactions SET ledgerState = 'POSTED' WHERE id = :id")
     suspend fun markTransactionPosted(id: String)
