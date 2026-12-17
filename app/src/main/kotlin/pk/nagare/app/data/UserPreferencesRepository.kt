@@ -26,6 +26,8 @@ data class UserPreferences(
     val privacyOnLaunch: Boolean = false,
     val groupingStyle: NumberGroupingStyle = NumberGroupingStyle.STANDARD,
     val showZeroDecimalsOnSummary: Boolean = true,
+    val onboardingCompleted: Boolean = false,
+    val onboardingAutoPrompted: Boolean = false,
 )
 
 class UserPreferencesRepository(private val context: Context) {
@@ -35,6 +37,8 @@ class UserPreferencesRepository(private val context: Context) {
         val PRIVACY_ON_LAUNCH = booleanPreferencesKey("privacy_on_launch")
         val GROUPING_STYLE = stringPreferencesKey("grouping_style")
         val SHOW_ZERO_DECIMALS = booleanPreferencesKey("show_zero_decimals")
+        val ONBOARDING_COMPLETED = booleanPreferencesKey("onboarding_completed")
+        val ONBOARDING_AUTO_PROMPTED = booleanPreferencesKey("onboarding_auto_prompted")
     }
 
     val preferences: Flow<UserPreferences> = context.nagarePrefsDataStore.data.map { prefs ->
@@ -46,6 +50,8 @@ class UserPreferencesRepository(private val context: Context) {
                 runCatching { NumberGroupingStyle.valueOf(it) }.getOrNull()
             } ?: NumberGroupingStyle.STANDARD,
             showZeroDecimalsOnSummary = prefs[Keys.SHOW_ZERO_DECIMALS] ?: true,
+            onboardingCompleted = prefs[Keys.ONBOARDING_COMPLETED] ?: false,
+            onboardingAutoPrompted = prefs[Keys.ONBOARDING_AUTO_PROMPTED] ?: false,
         )
     }
 
@@ -63,5 +69,18 @@ class UserPreferencesRepository(private val context: Context) {
 
     suspend fun setShowZeroDecimalsOnSummary(show: Boolean) {
         context.nagarePrefsDataStore.edit { it[Keys.SHOW_ZERO_DECIMALS] = show }
+    }
+
+    suspend fun setOnboardingCompleted(completed: Boolean) {
+        context.nagarePrefsDataStore.edit {
+            it[Keys.ONBOARDING_COMPLETED] = completed
+            if (completed) {
+                it[Keys.ONBOARDING_AUTO_PROMPTED] = true
+            }
+        }
+    }
+
+    suspend fun setOnboardingAutoPrompted(prompted: Boolean) {
+        context.nagarePrefsDataStore.edit { it[Keys.ONBOARDING_AUTO_PROMPTED] = prompted }
     }
 }

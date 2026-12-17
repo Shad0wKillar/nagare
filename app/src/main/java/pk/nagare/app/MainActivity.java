@@ -13,7 +13,9 @@ import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.content.ContextCompat;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
+import androidx.core.view.ViewGroupCompat;
 import androidx.core.view.WindowInsetsCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
 import androidx.fragment.app.Fragment;
 import androidx.fragment.app.FragmentTransaction;
 import androidx.lifecycle.LiveData;
@@ -22,6 +24,7 @@ import androidx.lifecycle.MutableLiveData;
 import com.google.android.material.badge.BadgeDrawable;
 import com.google.android.material.badge.BadgeUtils;
 import com.google.android.material.badge.ExperimentalBadgeUtils;
+import com.google.android.material.snackbar.Snackbar;
 
 import java.util.HashSet;
 import java.util.List;
@@ -29,6 +32,7 @@ import java.util.Set;
 
 import pk.nagare.app.app.NagareApplication;
 import pk.nagare.app.bridge.NagareBridge;
+import pk.nagare.app.bridge.OnboardingUiState;
 import pk.nagare.app.data.UserPreferences;
 import pk.nagare.app.databinding.ActivityMainBinding;
 import pk.nagare.app.feature.bills.BillCycleActionBottomSheet;
@@ -38,6 +42,7 @@ import pk.nagare.app.feature.capture.CaptureHubActivity;
 import pk.nagare.app.feature.entry.QuickAddBottomSheet;
 import pk.nagare.app.feature.entry.TransactionDetailBottomSheet;
 import pk.nagare.app.feature.home.HomeFragment;
+import pk.nagare.app.feature.home.WelcomeSetupBottomSheet;
 import pk.nagare.app.feature.insights.InsightsFragment;
 import pk.nagare.app.feature.ledger.LedgerFragment;
 import pk.nagare.app.feature.settings.SettingsActivity;
@@ -74,7 +79,7 @@ public final class MainActivity extends AppCompatActivity implements NagareHost 
     private int activeTabId = R.id.nav_home;
     private int returnTabId = -1;
     private boolean imeCurrentlyVisible = false;
-    private int lastNavHeightPx = 0;
+    private boolean hasTriggeredAutoSetup = false;
 
     private final MutableLiveData<Boolean> privacyMaskedLive = new MutableLiveData<>(false);
     private LiveData<UserPreferences> prefsLive;
@@ -83,8 +88,10 @@ public final class MainActivity extends AppCompatActivity implements NagareHost 
     private LiveData<List<PersonEntity>> peopleLive;
     private LiveData<List<PersonBalanceRow>> peopleBalancesLive;
     private LiveData<Integer> needsNoteCountLive;
+    private LiveData<OnboardingUiState> onboardingStateLive;
     @NonNull private UserPreferences cachedPrefs = new UserPreferences();
     @Nullable private BadgeDrawable captureBadge;
+    @Nullable private Snackbar activeSnackbar;
     private final Set<String> deletingTxnIds = new HashSet<>();
 
     @Override
@@ -109,10 +116,21 @@ public final class MainActivity extends AppCompatActivity implements NagareHost 
         peopleLive = bridge.observeActivePeople();
         peopleBalancesLive = bridge.observePeopleBalances();
         needsNoteCountLive = bridge.observeNeedsNoteCount();
+        onboardingStateLive = bridge.observeOnboardingState();
 
         prefsLive.observe(this, prefs -> {
             if (prefs != null) {
                 cachedPrefs = prefs;
+            }
+        });
+
+        onboardingStateLive.observe(this, state -> {
+            if (state != null && state.getReady() && state.getShouldAutoShowSheet() && !hasTriggeredAutoSetup) {
+                hasTriggeredAutoSetup = true;
+                bridge.markOnboardingAutoPrompted();
+                if (!isFinishing() && !isDestroyed()) {
+                    openWelcomeSetup();
+                }
             }
         });
 
@@ -133,39 +151,46 @@ public final class MainActivity extends AppCompatActivity implements NagareHost 
     }
 
     private void setupEdgeToEdgeInsets() {
+        // Ensure API 26-29 sibling dispatch still delivers insets when appBarLayout/bottomNav return CONSUMED.
+        ViewGroupCompat.installCompatInsetsDispatch(binding.rootCoordinator);
+
+        // Track IME state without hiding bottomNav or shrinking fragmentContainer
+        // (avoids clipping the bottom half of the screen when a dialog or search opens IME).
         ViewCompat.setOnApplyWindowInsetsListener(binding.rootCoordinator, (v, insets) -> {
-            Insets sys = insets.getInsets(WindowInsetsCompat.Type.systemBars());
-            Insets ime = insets.getInsets(WindowInsetsCompat.Type.ime());
-            boolean imeVis = insets.isVisible(WindowInsetsCompat.Type.ime());
-            imeCurrentlyVisible = imeVis;
-
-            binding.appBarLayout.setPadding(0, sys.top, 0, 0);
-            binding.bottomNav.setPadding(0, 0, 0, sys.bottom);
-            binding.bottomNav.setVisibility(imeVis ? View.GONE : View.VISIBLE);
-            updateFabVisibility();
-
-            ViewGroup.MarginLayoutParams flp = (ViewGroup.MarginLayoutParams) binding.fragmentContainer.getLayoutParams();
-            int targetBottom = imeVis ? Math.max(sys.bottom, ime.bottom) : Math.max(lastNavHeightPx, sys.bottom);
-            if (flp.bottomMargin != targetBottom) {
-                flp.bottomMargin = targetBottom;
-                binding.fragmentContainer.setLayoutParams(flp);
-            }
+            imeCurrentlyVisible = insets.isVisible(WindowInsetsCompat.Type.ime());
             return insets;
         });
 
-        int fabGapPx = NagareUiUtils.dp(this, 16);
+        // Own system-bar insets directly on appBarLayout and bottomNav and consume them so
+        // Material NavigationBarView never injects ime.bottom or double-pads sys.bottom.
+        ViewCompat.setOnApplyWindowInsetsListener(binding.appBarLayout, (v, insets) -> {
+            Insets top = insets.getInsets(
+                    WindowInsetsCompat.Type.statusBars() | WindowInsetsCompat.Type.displayCutout()
+            );
+            v.setPadding(top.left, top.top, top.right, 0);
+            return WindowInsetsCompat.CONSUMED;
+        });
+
+        ViewCompat.setOnApplyWindowInsetsListener(binding.bottomNav, (v, insets) -> {
+            Insets nav = insets.getInsets(WindowInsetsCompat.Type.navigationBars());
+            v.setPadding(nav.left, 0, nav.right, nav.bottom);
+            return WindowInsetsCompat.CONSUMED;
+        });
+
+        final int fabGapPx = NagareUiUtils.dp(this, 16);
         binding.bottomNav.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
             int navH = b - t;
             if (navH <= 0) return;
-            lastNavHeightPx = navH;
-            if (!imeCurrentlyVisible) {
-                ViewGroup.MarginLayoutParams flp = (ViewGroup.MarginLayoutParams) binding.fragmentContainer.getLayoutParams();
-                if (flp.bottomMargin != navH) {
-                    flp.bottomMargin = navH;
-                    binding.fragmentContainer.setLayoutParams(flp);
-                }
+
+            ViewGroup.MarginLayoutParams flp =
+                    (ViewGroup.MarginLayoutParams) binding.fragmentContainer.getLayoutParams();
+            if (flp.bottomMargin != navH) {
+                flp.bottomMargin = navH;
+                binding.fragmentContainer.setLayoutParams(flp);
             }
-            ViewGroup.MarginLayoutParams fabLp = (ViewGroup.MarginLayoutParams) binding.fabAdd.getLayoutParams();
+
+            ViewGroup.MarginLayoutParams fabLp =
+                    (ViewGroup.MarginLayoutParams) binding.fabAdd.getLayoutParams();
             int targetFabBottom = navH + fabGapPx;
             if (fabLp.bottomMargin != targetFabBottom) {
                 fabLp.bottomMargin = targetFabBottom;
@@ -176,12 +201,19 @@ public final class MainActivity extends AppCompatActivity implements NagareHost 
 
     private void updateFabVisibility() {
         if (binding == null) return;
-        boolean show = !imeCurrentlyVisible && activeTabId != R.id.nav_insights;
+        boolean show = activeTabId != R.id.nav_insights;
         binding.fabAdd.setVisibility(show ? View.VISIBLE : View.GONE);
     }
 
     @Override
     protected void onDestroy() {
+        if (activeSnackbar != null) {
+            activeSnackbar.dismiss();
+            activeSnackbar = null;
+        }
+        if (binding != null) {
+            binding.fabAdd.animate().cancel();
+        }
         if (captureBadge != null && binding != null) {
             BadgeUtils.detachBadgeDrawable(captureBadge, binding.toolbar, R.id.action_capture);
             captureBadge = null;
@@ -358,6 +390,7 @@ public final class MainActivity extends AppCompatActivity implements NagareHost 
     @NonNull @Override public LiveData<List<PersonEntity>> getPeopleLive() { return peopleLive; }
     @NonNull @Override public LiveData<List<PersonBalanceRow>> getPeopleBalancesLive() { return peopleBalancesLive; }
     @NonNull @Override public LiveData<Integer> getNeedsNoteCountLive() { return needsNoteCountLive; }
+    @NonNull @Override public LiveData<OnboardingUiState> getOnboardingStateLive() { return onboardingStateLive; }
 
     @NonNull @Override public UserPreferences currentPrefs() { return cachedPrefs; }
 
@@ -394,6 +427,12 @@ public final class MainActivity extends AppCompatActivity implements NagareHost 
     public void openAccountEditor(@Nullable AccountWithBalanceRow account) {
         if (getSupportFragmentManager().findFragmentByTag("account_editor") != null) return;
         AccountEditorBottomSheet.newInstance(account).show(getSupportFragmentManager(), "account_editor");
+    }
+
+    @Override
+    public void openWelcomeSetup() {
+        if (getSupportFragmentManager().findFragmentByTag("welcome_setup") != null) return;
+        WelcomeSetupBottomSheet.newInstance().show(getSupportFragmentManager(), "welcome_setup");
     }
 
     @Override
@@ -477,26 +516,76 @@ public final class MainActivity extends AppCompatActivity implements NagareHost 
         );
     }
 
-    @Nullable
-    private View snackbarAnchorView() {
-        if (binding.fabAdd.getVisibility() == View.VISIBLE) {
-            return binding.fabAdd;
+    private void hideActivityKeyboard() {
+        if (binding == null) return;
+        View target = getCurrentFocus() != null ? getCurrentFocus() : binding.rootCoordinator;
+        new WindowInsetsControllerCompat(getWindow(), target).hide(WindowInsetsCompat.Type.ime());
+    }
+
+    private void presentHostSnackbar(
+            @NonNull String message,
+            @Nullable String actionLabel,
+            @Nullable Runnable onAction
+    ) {
+        if (isFinishing() || isDestroyed() || binding == null) return;
+        if (imeCurrentlyVisible) {
+            hideActivityKeyboard();
         }
-        if (binding.bottomNav.getVisibility() == View.VISIBLE) {
-            return binding.bottomNav;
+        if (activeSnackbar != null && activeSnackbar.isShownOrQueued()) {
+            activeSnackbar.dismiss();
         }
-        return null;
+
+        // Always anchor above bottomNav so Snackbars never float mid-screen or hide behind bottomNav.
+        Snackbar sb = NagareUiUtils.buildSnackbar(
+                binding.rootCoordinator,
+                message,
+                binding.bottomNav,
+                actionLabel,
+                onAction
+        );
+        activeSnackbar = sb;
+
+        final int gapPx = NagareUiUtils.dp(this, 8);
+        final View sbView = sb.getView();
+        final Runnable dodgeFab = () -> {
+            if (binding == null || activeSnackbar != sb) return;
+            int h = sbView.getHeight();
+            if (h > 0 && binding.fabAdd.getVisibility() == View.VISIBLE) {
+                binding.fabAdd.animate().cancel();
+                binding.fabAdd.animate()
+                        .translationY(-(h + gapPx))
+                        .setDuration(150)
+                        .start();
+            }
+        };
+        sbView.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> dodgeFab.run());
+        sb.addCallback(new Snackbar.Callback() {
+            @Override
+            public void onShown(Snackbar transientBottomBar) {
+                dodgeFab.run();
+            }
+
+            @Override
+            public void onDismissed(Snackbar transientBottomBar, int event) {
+                if (activeSnackbar == sb) {
+                    activeSnackbar = null;
+                    if (!isDestroyed() && binding != null) {
+                        binding.fabAdd.animate().cancel();
+                        binding.fabAdd.animate().translationY(0f).setDuration(150).start();
+                    }
+                }
+            }
+        });
+        sb.show();
     }
 
     @Override
     public void showUndoMessage(@NonNull String message, @NonNull Runnable onUndo) {
-        if (isFinishing() || isDestroyed()) return;
-        NagareUiUtils.showUndoSnackbar(binding.rootCoordinator, message, snackbarAnchorView(), onUndo);
+        presentHostSnackbar(message, "UNDO", onUndo);
     }
 
     @Override
     public void showMessage(@NonNull String message) {
-        if (isFinishing() || isDestroyed()) return;
-        NagareUiUtils.showSnackbar(binding.rootCoordinator, message, snackbarAnchorView());
+        presentHostSnackbar(message, null, null);
     }
 }

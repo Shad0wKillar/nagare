@@ -74,6 +74,68 @@
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 
+        <!-- 1b. Calm First-Time Balance Setup Card (shown only when user has no balances/entries yet) -->
+        <com.google.android.material.card.MaterialCardView
+            android:id="@+id/cardFirstTimeSetup"
+            style="@style/Widget.Nagare.Card"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginHorizontal="16dp"
+            android:layout_marginTop="12dp"
+            android:visibility="gone"
+            app:strokeColor="@color/nagare_primary">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:padding="16dp">
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="Add your money to get started"
+                    android:textColor="@color/nagare_text_primary"
+                    android:textSize="15sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:text="Enter what you currently have in Cash, JazzCash, or Bank so your balance stays accurate."
+                    android:textColor="@color/nagare_text_secondary"
+                    android:textSize="13sp" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:gravity="end|center_vertical"
+                    android:orientation="horizontal">
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnHomeDismissSetup"
+                        style="@style/Widget.Nagare.CompactTextButton"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="Not now"
+                        android:textColor="@color/nagare_text_secondary" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnHomeStartSetup"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="8dp"
+                        android:minHeight="40dp"
+                        android:text="Add my balance"
+                        android:textColor="@color/nagare_on_primary"
+                        app:backgroundTint="@color/nagare_primary"
+                        app:cornerRadius="12dp" />
+                </LinearLayout>
+            </LinearLayout>
+        </com.google.android.material.card.MaterialCardView>
+
         <!-- 2. Accounts Horizontal Rail -->
         <LinearLayout
             android:layout_width="match_parent"

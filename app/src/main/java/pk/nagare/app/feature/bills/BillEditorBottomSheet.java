@@ -127,7 +127,7 @@ public final class BillEditorBottomSheet extends BaseNagareBottomSheet {
             dismissAllowingStateLoss();
             return;
         }
-        applySheetBottomInsets(binding.billEditorContent, 24, null);
+        configureSheetKeyboard(binding.billEditorScroll, null);
 
         MaterialDatePicker<Long> existing = (MaterialDatePicker<Long>) getChildFragmentManager().findFragmentByTag(TAG_PICK_DUE);
         if (existing != null) {
@@ -170,9 +170,15 @@ public final class BillEditorBottomSheet extends BaseNagareBottomSheet {
         binding.switchBillShared.setOnCheckedChangeListener((btn, checked) -> {
             isSharedFunded = checked;
             binding.layoutBillContributors.setVisibility(checked ? View.VISIBLE : View.GONE);
+            if (checked) {
+                scrollViewIntoSight(binding.billEditorScroll, binding.layoutBillContributors);
+            }
         });
 
-        binding.btnBillCancel.setOnClickListener(v -> dismissAllowingStateLoss());
+        binding.btnBillCancel.setOnClickListener(v -> {
+            hideKeyboard(getView());
+            dismissAllowingStateLoss();
+        });
         binding.btnBillSave.setOnClickListener(v -> performSave());
         binding.btnBillArchive.setOnClickListener(v -> confirmArchiveOrRestore());
 
@@ -472,8 +478,7 @@ public final class BillEditorBottomSheet extends BaseNagareBottomSheet {
                 id -> {
                     isSaving = false;
                     if (!isAdded() || host == null) return;
-                    host.showMessage(editingBillId == null ? ("Added " + finalName) : ("Saved " + finalName));
-                    dismissAllowingStateLoss();
+                    dismissWithMessage(editingBillId == null ? ("Added " + finalName) : ("Saved " + finalName));
                 },
                 err -> {
                     isSaving = false;
@@ -499,8 +504,7 @@ public final class BillEditorBottomSheet extends BaseNagareBottomSheet {
                     u -> {
                         isSaving = false;
                         if (!isAdded() || host == null) return;
-                        host.showMessage("Restored " + b.getName());
-                        dismissAllowingStateLoss();
+                        dismissWithMessage("Restored " + b.getName());
                     },
                     err -> {
                         isSaving = false;
@@ -530,8 +534,8 @@ public final class BillEditorBottomSheet extends BaseNagareBottomSheet {
                             true,
                             u -> {
                                 isSaving = false;
-                                if (isAdded()) dismissAllowingStateLoss();
-                                h.showUndoMessage(
+                                if (!isAdded()) return;
+                                dismissWithUndoMessage(
                                         "Hid " + b.getName(),
                                         () -> h.getBridge().setBillArchived(b.getId(), false, r -> {}, h::showMessage)
                                 );
@@ -554,6 +558,7 @@ public final class BillEditorBottomSheet extends BaseNagareBottomSheet {
         if (binding == null) return;
         binding.tvBillEditorError.setText(msg);
         binding.tvBillEditorError.setVisibility(View.VISIBLE);
+        scrollViewIntoSight(binding.billEditorScroll, binding.tvBillEditorError);
     }
 
     private void hideError() {

@@ -138,7 +138,7 @@ public final class RecordIouPaymentBottomSheet extends BaseNagareBottomSheet {
             dismissAllowingStateLoss();
             return;
         }
-        applySheetBottomInsets(binding.iouPaymentContent, 24, null);
+        configureSheetKeyboard(binding.iouPaymentScroll, null);
 
         MaterialDatePicker<Long> existingPicker = (MaterialDatePicker<Long>) getChildFragmentManager().findFragmentByTag(TAG_PICK_DATE);
         if (existingPicker != null) {
@@ -203,9 +203,16 @@ public final class RecordIouPaymentBottomSheet extends BaseNagareBottomSheet {
             feeVisible = !feeVisible;
             if (!feeVisible && binding.etIouPayFee.getText() != null) binding.etIouPayFee.setText("");
             updateVisibilityAndPreview();
+            if (feeVisible) {
+                NagareUiUtils.showKeyboard(binding.etIouPayFee);
+                scrollViewIntoSight(binding.iouPaymentScroll, binding.tilIouPayFee);
+            }
         });
 
-        binding.btnIouPayCancel.setOnClickListener(v -> dismissAllowingStateLoss());
+        binding.btnIouPayCancel.setOnClickListener(v -> {
+            hideKeyboard(getView());
+            dismissAllowingStateLoss();
+        });
         binding.btnIouPaySave.setOnClickListener(v -> performSave());
 
         host.getPeopleBalancesLive().observe(getViewLifecycleOwner(), list -> {
@@ -701,8 +708,7 @@ public final class RecordIouPaymentBottomSheet extends BaseNagareBottomSheet {
                 id -> {
                     isSaving = false;
                     if (!isAdded() || host == null) return;
-                    host.showMessage("Recorded payment with " + name);
-                    dismissAllowingStateLoss();
+                    dismissWithMessage("Recorded payment with " + name);
                 },
                 err -> {
                     isSaving = false;
@@ -717,6 +723,7 @@ public final class RecordIouPaymentBottomSheet extends BaseNagareBottomSheet {
         if (binding == null) return;
         binding.tvIouPayError.setText(msg);
         binding.tvIouPayError.setVisibility(View.VISIBLE);
+        scrollViewIntoSight(binding.iouPaymentScroll, binding.tvIouPayError);
     }
 
     private void hideError() {

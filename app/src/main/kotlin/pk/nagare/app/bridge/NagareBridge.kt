@@ -10,6 +10,8 @@ import androidx.lifecycle.LiveData
 import androidx.lifecycle.asLiveData
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -52,6 +54,7 @@ import pk.nagare.core.database.entity.IouPlanEntity
 import pk.nagare.core.database.entity.PersonEntity
 import pk.nagare.core.database.entity.PersonNoteEntity
 import pk.nagare.core.database.entity.SmsRuleEntity
+import pk.nagare.core.database.repository.InitialAccountSetupItem
 import pk.nagare.core.model.AccountKind
 import pk.nagare.core.model.BillAmountMode
 import pk.nagare.core.model.BillKind
@@ -73,6 +76,12 @@ import pk.nagare.core.sms.SmsParseResult
  * Clean, zero-Compose Java interop facade bridging our tested double-entry Room ledger
  * and Pakistani SMS engine directly to native Java Android Views via LiveData & callbacks.
  */
+data class OnboardingUiState(
+    val ready: Boolean = false,
+    val shouldAutoShowSheet: Boolean = false,
+    val showHomePromptCard: Boolean = false,
+)
+
 class NagareBridge(private val container: AppContainer) {
 
     fun interface ResultCallback<T> {
@@ -146,6 +155,64 @@ class NagareBridge(private val container: AppContainer) {
 
     fun observePreferences(): LiveData<UserPreferences> =
         container.userPreferencesRepository.preferences.asLiveData()
+
+    fun observeOnboardingState(): LiveData<OnboardingUiState> =
+        combine(
+            container.isSeeded,
+            container.userPreferencesRepository.preferences,
+            repo.observeHasAnyLedgerActivity().distinctUntilChanged(),
+        ) { seeded, prefs, hasActivity ->
+            if (!seeded) {
+                OnboardingUiState(ready = false)
+            } else if (hasActivity) {
+                if (!prefs.onboardingCompleted) {
+                    container.appScope.launch(Dispatchers.IO) {
+                        runCatching { container.userPreferencesRepository.setOnboardingCompleted(true) }
+                    }
+                }
+                OnboardingUiState(
+                    ready = true,
+                    shouldAutoShowSheet = false,
+                    showHomePromptCard = false,
+                )
+            } else {
+                OnboardingUiState(
+                    ready = true,
+                    shouldAutoShowSheet = !prefs.onboardingCompleted && !prefs.onboardingAutoPrompted,
+                    showHomePromptCard = !prefs.onboardingCompleted,
+                )
+            }
+        }.distinctUntilChanged().asLiveData()
+
+    fun observeNonOpeningTransactionCountForAccount(accountId: String): LiveData<Int> =
+        repo.observeNonOpeningTransactionCountForAccount(accountId).distinctUntilChanged().asLiveData()
+
+    fun markOnboardingAutoPrompted() {
+        container.appScope.launch(Dispatchers.IO) {
+            runCatching { container.userPreferencesRepository.setOnboardingAutoPrompted(true) }
+        }
+    }
+
+    fun markOnboardingCompleted() {
+        container.appScope.launch(Dispatchers.IO) {
+            runCatching { container.userPreferencesRepository.setOnboardingCompleted(true) }
+        }
+    }
+
+    fun applyInitialSetup(
+        items: List<InitialAccountSetupItem>,
+        onSuccess: ResultCallback<Unit>,
+        onError: ErrorCallback,
+    ) {
+        runAsync(
+            {
+                repo.applyInitialSetup(items)
+                container.userPreferencesRepository.setOnboardingCompleted(true)
+            },
+            onSuccess,
+            onError,
+        )
+    }
 
     fun observeCloudBackupConfig(): LiveData<CloudBackupConfig> =
         container.cloudBackupStore.configFlow.asLiveData()
@@ -856,22 +923,17 @@ class NagareBridge(private val container: AppContainer) {
     ) {
         runAsync(
             {
-                repo.updateAccount(
+                repo.updateAccountWithBalance(
                     accountId = accountId,
                     name = newName,
                     kind = kind,
                     providerLabel = providerLabel,
-                    updateProviderLabel = true,
                     institutionCode = institutionCode,
-                    updateInstitutionCode = true,
                     maskedIdentifier = maskedIdentifier,
                     colorToken = colorToken,
+                    targetCurrentBalancePaisa = targetCurrentBalancePaisa,
+                    newOpeningBalancePaisa = newOpeningBalancePaisa,
                 )
-                if (newOpeningBalancePaisa != null) {
-                    repo.editOpeningBalance(accountId, newOpeningBalancePaisa)
-                } else if (targetCurrentBalancePaisa != null) {
-                    repo.reconcileAccountBalance(accountId, targetCurrentBalancePaisa, note = "Balance adjusted")
-                }
             },
             onSuccess,
             onError,
@@ -1229,7 +1291,10 @@ class NagareBridge(private val container: AppContainer) {
         onError: ErrorCallback,
     ) {
         runAsync(
-            { BackupManager.restoreAtomic(context, db, snapshot, container.cloudBackupStore) },
+            {
+                BackupManager.restoreAtomic(context, db, snapshot, container.cloudBackupStore)
+                container.userPreferencesRepository.setOnboardingCompleted(true)
+            },
             onSuccess,
             onError,
         )
@@ -1427,7 +1492,14 @@ class NagareBridge(private val container: AppContainer) {
         onSuccess: ResultCallback<Unit>,
         onError: ErrorCallback,
     ) {
-        runAsync({ container.cloudBackupCoordinator.restoreFromPreview(preview) }, onSuccess, onError)
+        runAsync(
+            {
+                container.cloudBackupCoordinator.restoreFromPreview(preview)
+                container.userPreferencesRepository.setOnboardingCompleted(true)
+            },
+            onSuccess,
+            onError,
+        )
     }
 
     fun clearCloudConfig(

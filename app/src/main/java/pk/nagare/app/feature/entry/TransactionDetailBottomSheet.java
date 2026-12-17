@@ -127,7 +127,7 @@ public final class TransactionDetailBottomSheet extends BaseNagareBottomSheet {
             dismissAllowingStateLoss();
             return;
         }
-        applySheetBottomInsets(binding.txnDetailContent, 24, null);
+        configureSheetKeyboard(binding.txnDetailScroll, null);
 
         MaterialDatePicker<Long> existingPicker = (MaterialDatePicker<Long>) getChildFragmentManager().findFragmentByTag(TAG_PICK_EDIT_DATE);
         if (existingPicker != null) {
@@ -205,8 +205,8 @@ public final class TransactionDetailBottomSheet extends BaseNagareBottomSheet {
             binding.tvDetailNoteBody.setText("No note added · Tap to add one");
             binding.tvDetailNoteBody.setTextColor(ContextCompat.getColor(requireContext(), R.color.nagare_text_secondary));
             binding.tvDetailNoteBody.setTextIsSelectable(false);
-            binding.tvDetailNoteBody.setOnClickListener(v -> enterEditMode());
-            binding.cardDetailNote.setOnClickListener(v -> enterEditMode());
+            binding.tvDetailNoteBody.setOnClickListener(v -> enterEditMode(true));
+            binding.cardDetailNote.setOnClickListener(v -> enterEditMode(true));
         }
 
         // Interactive details rows
@@ -372,11 +372,19 @@ public final class TransactionDetailBottomSheet extends BaseNagareBottomSheet {
     }
 
     private void enterEditMode() {
+        enterEditMode(false);
+    }
+
+    private void enterEditMode(boolean focusNote) {
         if (liveRow == null) return;
         editMode = true;
         editInitialized = false;
         populateEditFields(liveRow);
         applyModeVisibility();
+        if (focusNote && binding != null) {
+            NagareUiUtils.showKeyboard(binding.etDetailNote);
+            scheduleScrollFocusedFieldIntoView(binding.etDetailNote);
+        }
     }
 
     private boolean isBillManagedRow(@NonNull TransactionSummaryRow row) {
@@ -409,6 +417,7 @@ public final class TransactionDetailBottomSheet extends BaseNagareBottomSheet {
         if (binding == null || liveRow == null) return;
         binding.layoutDetailViewMode.setVisibility(editMode ? View.GONE : View.VISIBLE);
         binding.layoutDetailEditMode.setVisibility(editMode ? View.VISIBLE : View.GONE);
+        binding.layoutDetailEditFooter.setVisibility(editMode ? View.VISIBLE : View.GONE);
         binding.btnDetailEditToggle.setVisibility(editMode ? View.GONE : View.VISIBLE);
 
         if (editMode) {
@@ -655,6 +664,7 @@ public final class TransactionDetailBottomSheet extends BaseNagareBottomSheet {
         if (binding == null) return;
         binding.tvDetailEditError.setText(msg);
         binding.tvDetailEditError.setVisibility(View.VISIBLE);
+        scrollViewIntoSight(binding.txnDetailScroll, binding.tvDetailEditError);
     }
 
     @Override

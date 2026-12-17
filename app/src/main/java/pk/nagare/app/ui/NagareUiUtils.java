@@ -459,15 +459,35 @@ public final class NagareUiUtils {
         ViewCompat.requestApplyInsets(contentView);
     }
 
+    @NonNull
+    public static Snackbar buildSnackbar(
+            @NonNull View container,
+            @NonNull String message,
+            @Nullable View anchorView,
+            @Nullable String actionLabel,
+            @Nullable Runnable onAction
+    ) {
+        int duration = (actionLabel != null && onAction != null)
+                ? Snackbar.LENGTH_LONG
+                : Snackbar.LENGTH_SHORT;
+        Snackbar sb = Snackbar.make(container, message, duration);
+        if (actionLabel != null && onAction != null) {
+            sb.setAction(actionLabel, v -> onAction.run());
+        }
+        if (anchorView != null) {
+            sb.setAnchorView(anchorView);
+            sb.setGestureInsetBottomIgnored(true);
+        }
+        styleSnackbar(container.getContext(), sb);
+        return sb;
+    }
+
     public static void showSnackbar(@NonNull View container, @NonNull String message) {
         showSnackbar(container, message, null);
     }
 
     public static void showSnackbar(@NonNull View container, @NonNull String message, @Nullable View anchorView) {
-        Snackbar sb = Snackbar.make(container, message, Snackbar.LENGTH_SHORT);
-        if (anchorView != null) sb.setAnchorView(anchorView);
-        styleSnackbar(container.getContext(), sb);
-        sb.show();
+        buildSnackbar(container, message, anchorView, null, null).show();
     }
 
     public static void showUndoSnackbar(
@@ -484,11 +504,7 @@ public final class NagareUiUtils {
             @Nullable View anchorView,
             @NonNull Runnable onUndo
     ) {
-        Snackbar sb = Snackbar.make(container, message, Snackbar.LENGTH_LONG)
-                .setAction("UNDO", v -> onUndo.run());
-        if (anchorView != null) sb.setAnchorView(anchorView);
-        styleSnackbar(container.getContext(), sb);
-        sb.show();
+        buildSnackbar(container, message, anchorView, "UNDO", onUndo).show();
     }
 
     private static void styleSnackbar(@NonNull Context ctx, @NonNull Snackbar sb) {

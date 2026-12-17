@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
@@ -16,6 +17,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import pk.nagare.core.database.entity.PostingEntity
 import pk.nagare.core.database.entity.TransactionEntity
+import pk.nagare.core.database.repository.InitialAccountSetupItem
 import pk.nagare.core.database.repository.NagareLedgerRepository
 import pk.nagare.core.model.AccountKind
 import pk.nagare.core.model.BillAmountMode
@@ -352,5 +354,124 @@ class NagareDatabaseTest {
             assertEquals(0, c.getInt(0))
         }
         migrated.close()
+    }
+
+    @Test
+    fun applyInitialSetupSetsBalancesCreatesWalletsWithoutFlowDistortionAndIsIdempotent() = runTest {
+        repo.ensureSeeded()
+        assertFalse(repo.observeHasAnyLedgerActivity().first())
+
+        val seeded = repo.observeAccountsWithBalances(false).first()
+        val cash = seeded.first { it.kind == AccountKind.CASH.name }
+        val jazz = seeded.first { it.kind == AccountKind.JAZZCASH.name }
+        val bank = seeded.first { it.kind == AccountKind.BANK.name }
+
+        val items = listOf(
+            InitialAccountSetupItem(
+                existingAccountId = cash.id,
+                name = "Cash",
+                kind = AccountKind.CASH,
+                uiBalancePaisa = 500_000L, // Rs. 5,000.00
+            ),
+            InitialAccountSetupItem(
+                existingAccountId = jazz.id,
+                name = "JazzCash",
+                kind = AccountKind.JAZZCASH,
+                archive = true, // user removed JazzCash
+            ),
+            InitialAccountSetupItem(
+                existingAccountId = bank.id,
+                name = "Meezan Bank",
+                kind = AccountKind.BANK,
+                uiBalancePaisa = 0L,
+            ),
+            InitialAccountSetupItem(
+                existingAccountId = null,
+                name = "NayaPay",
+                kind = AccountKind.MOBILE_WALLET,
+                providerLabel = "NayaPay",
+                institutionCode = "NAYAPAY",
+                colorToken = "amber",
+                uiBalancePaisa = 47L, // Rs. 0.47
+            ),
+            InitialAccountSetupItem(
+                existingAccountId = null,
+                name = "Visa Card",
+                kind = AccountKind.CARD,
+                colorToken = "violet",
+                uiBalancePaisa = -150_000L, // Owes Rs. 1,500.00
+            ),
+        )
+
+        repo.applyInitialSetup(items)
+        assertTrue(repo.observeHasAnyLedgerActivity().first())
+
+        val after = repo.observeAccountsWithBalances(false).first()
+        assertEquals(4, after.size) // Cash, Meezan Bank, NayaPay, Visa Card (JazzCash archived)
+        assertEquals(500_000L, after.first { it.id == cash.id }.balancePaisa)
+        assertEquals("Meezan Bank", after.first { it.id == bank.id }.name)
+        assertEquals(0L, after.first { it.id == bank.id }.balancePaisa)
+        assertEquals(47L, after.first { it.name == "NayaPay" }.balancePaisa)
+        assertEquals(-150_000L, after.first { it.name == "Visa Card" }.balancePaisa)
+
+        // Starting balances must NEVER inflate Money In / Money Out
+        val flow = repo.observePeriodFlowTotals(0L, Long.MAX_VALUE, null).first()
+        assertEquals(0L, flow.inflowPaisa)
+        assertEquals(0L, flow.outflowPaisa)
+
+        // Calling applyInitialSetup again must be a safe no-op (no duplicate NayaPay / no overwrite)
+        repo.applyInitialSetup(items)
+        val afterRetry = repo.observeAccountsWithBalances(false).first()
+        assertEquals(4, afterRetry.size)
+        assertEquals(500_000L, afterRetry.first { it.id == cash.id }.balancePaisa)
+    }
+
+    @Test
+    fun updateAccountWithBalanceAtomicallyRoutesFreshAccountToOpeningAndActiveToReconcile() = runTest {
+        repo.ensureSeeded()
+        val cash = repo.observeAccountsWithBalances(false).first().first { it.kind == AccountKind.CASH.name }
+
+        // 1. Fresh account (0 non-opening txns): saving Balance now = Rs. 5,000 updates OPENING cleanly
+        repo.updateAccountWithBalance(
+            accountId = cash.id,
+            name = "Cash",
+            kind = AccountKind.CASH,
+            providerLabel = null,
+            institutionCode = null,
+            maskedIdentifier = null,
+            colorToken = "emerald",
+            targetCurrentBalancePaisa = 500_000L,
+            newOpeningBalancePaisa = null,
+        )
+        val afterOpening = repo.observeAccountsWithBalances(false).first().first { it.id == cash.id }
+        assertEquals(500_000L, afterOpening.openingBalancePaisa)
+        assertEquals(500_000L, afterOpening.balancePaisa)
+        assertEquals(0, repo.observeNonOpeningTransactionCountForAccount(cash.id).first())
+
+        // 2. Record a real Rs. 1,040 expense -> balance becomes Rs. 3,960
+        val catId = repo.observeActiveCategories().first().first().id
+        repo.recordOutflow(
+            accountId = cash.id,
+            amountPaisa = 104_000L,
+            categoryId = catId,
+            note = "Karachi Hot n Spicy",
+        )
+        assertEquals(1, repo.observeNonOpeningTransactionCountForAccount(cash.id).first())
+
+        // 3. Human is off by +Rs. 500 -> updates Balance now to Rs. 4,460 (records ADJUSTMENT, keeps opening 5,000)
+        repo.updateAccountWithBalance(
+            accountId = cash.id,
+            name = "Cash",
+            kind = AccountKind.CASH,
+            providerLabel = null,
+            institutionCode = null,
+            maskedIdentifier = null,
+            colorToken = "emerald",
+            targetCurrentBalancePaisa = 446_000L,
+            newOpeningBalancePaisa = null,
+        )
+        val afterAdjust = repo.observeAccountsWithBalances(false).first().first { it.id == cash.id }
+        assertEquals(500_000L, afterAdjust.openingBalancePaisa)
+        assertEquals(446_000L, afterAdjust.balancePaisa)
     }
 }

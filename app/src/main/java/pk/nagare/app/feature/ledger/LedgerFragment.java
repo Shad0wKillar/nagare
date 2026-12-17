@@ -17,6 +17,9 @@ import android.widget.PopupMenu;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.core.content.ContextCompat;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
 import androidx.fragment.app.Fragment;
 import androidx.lifecycle.LiveData;
 import androidx.recyclerview.widget.ItemTouchHelper;
@@ -152,6 +155,18 @@ public final class LedgerFragment extends Fragment {
         adapter = new TransactionListAdapter(row -> host.openTransactionDetail(row));
         binding.rvLedger.setLayoutManager(new LinearLayoutManager(requireContext()));
         binding.rvLedger.setAdapter(adapter);
+
+        final int baseLedgerBottomPx = NagareUiUtils.dp(requireContext(), 96);
+        ViewCompat.setOnApplyWindowInsetsListener(binding.rvLedger, (v, insets) -> {
+            Insets ime = insets.getInsets(WindowInsetsCompat.Type.ime());
+            Insets nav = insets.getInsets(WindowInsetsCompat.Type.navigationBars());
+            int extraIme = Math.max(0, ime.bottom - nav.bottom);
+            int targetBottom = baseLedgerBottomPx + extraIme;
+            if (v.getPaddingBottom() != targetBottom) {
+                v.setPadding(v.getPaddingLeft(), v.getPaddingTop(), v.getPaddingRight(), targetBottom);
+            }
+            return insets;
+        });
 
         ColorDrawable deleteBg = new ColorDrawable(ContextCompat.getColor(requireContext(), pk.nagare.app.R.color.nagare_outflow_container));
         Drawable deleteIcon = ContextCompat.getDrawable(requireContext(), pk.nagare.app.R.drawable.ic_delete);

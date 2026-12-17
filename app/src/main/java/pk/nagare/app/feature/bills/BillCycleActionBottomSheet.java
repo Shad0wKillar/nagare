@@ -151,7 +151,11 @@ public final class BillCycleActionBottomSheet extends BaseNagareBottomSheet {
             dismissAllowingStateLoss();
             return;
         }
-        applySheetBottomInsets(binding.billCycleContent, 24, null);
+        configureSheetKeyboard(binding.billCycleScroll, null);
+        pairFieldWithCompanion(binding.etCycleAmount, binding.btnSaveCycleAmount);
+        pairFieldWithCompanion(binding.etContribAmount, binding.btnAddContribution);
+        pairFieldWithCompanion(binding.etPayBillNote, binding.btnPayBillPrimary);
+        pairFieldWithCompanion(binding.etExternalUserShare, binding.btnMarkExternalPaid);
 
         binding.etCycleAmount.setKeyListener(NagareUiUtils.createDecimalKeyListener(false));
         binding.etContribAmount.setKeyListener(NagareUiUtils.createDecimalKeyListener(false));
@@ -200,6 +204,9 @@ public final class BillCycleActionBottomSheet extends BaseNagareBottomSheet {
             helpingPayUserToggled = true;
             helpingPayExpanded = !helpingPayExpanded;
             applyExpandables();
+            if (helpingPayExpanded) {
+                scrollViewIntoSight(binding.billCycleScroll, binding.layoutHelpingPaySection);
+            }
         });
 
         binding.btnAddContribution.setOnClickListener(v -> submitContribution());
@@ -208,6 +215,9 @@ public final class BillCycleActionBottomSheet extends BaseNagareBottomSheet {
         binding.btnExternalPaidToggle.setOnClickListener(v -> {
             externalPaidExpanded = !externalPaidExpanded;
             applyExpandables();
+            if (externalPaidExpanded) {
+                scrollViewIntoSight(binding.billCycleScroll, binding.layoutExternalPaid);
+            }
         });
         binding.btnMarkExternalPaid.setOnClickListener(v -> submitExternalSettlement());
         binding.btnSkipCycle.setOnClickListener(v -> toggleSkip());
@@ -880,8 +890,7 @@ public final class BillCycleActionBottomSheet extends BaseNagareBottomSheet {
                 id -> {
                     isBusy = false;
                     if (!isAdded() || host == null) return;
-                    host.showMessage("Paid " + liveCycle.getBillName());
-                    dismissAllowingStateLoss();
+                    dismissWithMessage("Paid " + liveCycle.getBillName());
                 },
                 err -> {
                     isBusy = false;
@@ -938,8 +947,7 @@ public final class BillCycleActionBottomSheet extends BaseNagareBottomSheet {
                             u -> {
                                 isBusy = false;
                                 if (!isAdded() || host == null) return;
-                                host.showMessage("Marked " + liveCycle.getBillName() + " as paid");
-                                dismissAllowingStateLoss();
+                                dismissWithMessage("Marked " + liveCycle.getBillName() + " as paid");
                             },
                             err -> {
                                 isBusy = false;
@@ -979,8 +987,7 @@ public final class BillCycleActionBottomSheet extends BaseNagareBottomSheet {
                 u -> {
                     isBusy = false;
                     if (!isAdded() || host == null) return;
-                    host.showMessage(nextSkipped ? "Skipped this bill cycle" : "Restored bill cycle");
-                    dismissAllowingStateLoss();
+                    dismissWithMessage(nextSkipped ? "Skipped this bill cycle" : "Restored bill cycle");
                 },
                 err -> {
                     isBusy = false;
@@ -993,6 +1000,7 @@ public final class BillCycleActionBottomSheet extends BaseNagareBottomSheet {
         if (binding == null) return;
         binding.tvCycleError.setText(msg);
         binding.tvCycleError.setVisibility(View.VISIBLE);
+        scrollViewIntoSight(binding.billCycleScroll, binding.tvCycleError);
     }
 
     private void hideError() {

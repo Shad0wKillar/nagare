@@ -6,6 +6,7 @@ import android.text.TextWatcher;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.inputmethod.EditorInfo;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -16,13 +17,13 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
 import java.util.Collections;
 import java.util.List;
-import java.util.Locale;
 
 import pk.nagare.app.BuildConfig;
 import pk.nagare.app.R;
 import pk.nagare.app.databinding.SheetAccountEditorBinding;
 import pk.nagare.app.ui.BaseNagareBottomSheet;
 import pk.nagare.app.ui.LedgerJumpRequest;
+import pk.nagare.app.ui.NagareHost;
 import pk.nagare.app.ui.NagareUiUtils;
 import pk.nagare.core.database.dao.AccountWithBalanceRow;
 import pk.nagare.core.model.AccountKind;
@@ -30,9 +31,10 @@ import pk.nagare.core.model.Money;
 import pk.nagare.core.model.MoneyFormatter;
 
 /**
- * Clean Material 3 bottom sheet for creating or editing/adjusting an account.
- * Supports arbitrary decimals (e.g. 0.47, .47, 14,850.50), NayaPay/SadaPay/custom providers,
- * SMS balance sync, and starting balance updates without dismissing on validation errors.
+ * Material 3 bottom sheet for creating or editing/adjusting an account.
+ * Supports decimals (e.g. 0.47, .47, 14,850.50), NayaPay/SadaPay/custom providers,
+ * smart opening-balance editing for fresh accounts, tucked-away quick +/- adjustment,
+ * and pinned Save footer that stays visible above the keyboard.
  */
 public final class AccountEditorBottomSheet extends BaseNagareBottomSheet {
 
@@ -85,18 +87,23 @@ public final class AccountEditorBottomSheet extends BaseNagareBottomSheet {
     @Nullable private String editingAccountId;
     @Nullable private AccountWithBalanceRow liveAccount;
     private int activeAccountCount = 0;
+    private int nonOpeningTxnCount = -1; // -1 = not yet loaded
 
     private String selectedPresetKey = "CASH";
     @Nullable private String initialPresetKey = null;
     private String selectedColorToken = "emerald";
     private boolean userEditedName = false;
     private boolean userEditedBalance = false;
+    private boolean quickAdjustExpanded = false;
+    private boolean quickAdjustAdd = true;
     private boolean moreExpanded = false;
     private boolean openingExpanded = false;
     private boolean initializedFromDb = false;
     private boolean isSaving = false;
     private boolean suppressNameWatch = false;
     private boolean suppressBalanceWatch = false;
+    private boolean suppressOpeningWatch = false;
+    private boolean suppressQuickAdjustWatch = false;
 
     @Override
     public void onCreate(@Nullable Bundle savedInstanceState) {
@@ -110,6 +117,8 @@ public final class AccountEditorBottomSheet extends BaseNagareBottomSheet {
             selectedColorToken = savedInstanceState.getString("selectedColorToken", "emerald");
             userEditedName = savedInstanceState.getBoolean("userEditedName", false);
             userEditedBalance = savedInstanceState.getBoolean("userEditedBalance", false);
+            quickAdjustExpanded = savedInstanceState.getBoolean("quickAdjustExpanded", false);
+            quickAdjustAdd = savedInstanceState.getBoolean("quickAdjustAdd", true);
             moreExpanded = savedInstanceState.getBoolean("moreExpanded", false);
             openingExpanded = savedInstanceState.getBoolean("openingExpanded", false);
             initializedFromDb = savedInstanceState.getBoolean("initializedFromDb", false);
@@ -124,6 +133,8 @@ public final class AccountEditorBottomSheet extends BaseNagareBottomSheet {
         outState.putString("selectedColorToken", selectedColorToken);
         outState.putBoolean("userEditedName", userEditedName);
         outState.putBoolean("userEditedBalance", userEditedBalance);
+        outState.putBoolean("quickAdjustExpanded", quickAdjustExpanded);
+        outState.putBoolean("quickAdjustAdd", quickAdjustAdd);
         outState.putBoolean("moreExpanded", moreExpanded);
         outState.putBoolean("openingExpanded", openingExpanded);
         outState.putBoolean("initializedFromDb", initializedFromDb);
@@ -143,75 +154,95 @@ public final class AccountEditorBottomSheet extends BaseNagareBottomSheet {
             dismissAllowingStateLoss();
             return;
         }
-        applySheetBottomInsets(binding.accountEditorContent, 24, null);
+        configureSheetKeyboard(binding.accountEditorScroll, null);
 
         // Allow typing/pasting decimals like 0.47, .47, 14,850.50, -500
         binding.etAccountBalance.setKeyListener(NagareUiUtils.createDecimalKeyListener(true));
         binding.etOpeningBalanceEdit.setKeyListener(NagareUiUtils.createDecimalKeyListener(true));
+        binding.etQuickAdjustDelta.setKeyListener(NagareUiUtils.createDecimalKeyListener(false));
 
         boolean isEdit = editingAccountId != null;
         binding.tvAccountEditorTitle.setText(isEdit ? "Edit account" : "Add account");
-        binding.tilAccountBalance.setHint(isEdit ? "Current balance" : "Starting balance");
-        binding.btnAccountSave.setText(isEdit ? "Save changes" : "Add account");
-        binding.btnToggleOpeningEdit.setVisibility(isEdit ? View.VISIBLE : View.GONE);
+        binding.tilAccountBalance.setHint(isEdit ? "Balance now" : "How much do you have now?");
+        binding.btnAccountSave.setText(isEdit ? "Save" : "Add account");
         binding.layoutAccountEditActions.setVisibility(isEdit ? View.VISIBLE : View.GONE);
         binding.etAccountBalance.setSelectAllOnFocus(isEdit);
         if (!BuildConfig.AUTO_CAPTURE_ENABLED) {
             binding.tilAccountLast4.setHint("Last 4 digits (optional)");
         }
 
-        binding.etAccountName.addTextChangedListener(new TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
-            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
-            @Override
-            public void afterTextChanged(Editable s) {
-                if (!suppressNameWatch) {
-                    userEditedName = s != null && s.toString().trim().length() > 0;
-                }
-                hideError();
-            }
+        binding.toggleAdjustSign.check(quickAdjustAdd ? R.id.btnAdjustPlus : R.id.btnAdjustMinus);
+        binding.toggleAdjustSign.addOnButtonCheckedListener((g, id, checked) -> {
+            if (!checked) return;
+            quickAdjustAdd = (id == R.id.btnAdjustPlus);
+            applyQuickAdjustDeltaToBalance();
         });
 
-        binding.etAccountBalance.addTextChangedListener(new TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
-            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
-            @Override
-            public void afterTextChanged(Editable s) {
-                if (!suppressBalanceWatch) {
-                    userEditedBalance = true;
-                }
-                hideError();
-                updateBalancePreview();
+        binding.etAccountBalance.setOnEditorActionListener((v, actionId, event) -> {
+            if (actionId == EditorInfo.IME_ACTION_DONE) {
+                hideKeyboard(v);
+                return true;
             }
+            return false;
+        });
+        binding.etOpeningBalanceEdit.setOnEditorActionListener((v, actionId, event) -> {
+            if (actionId == EditorInfo.IME_ACTION_DONE) {
+                hideKeyboard(v);
+                return true;
+            }
+            return false;
+        });
+        binding.etQuickAdjustDelta.setOnEditorActionListener((v, actionId, event) -> {
+            if (actionId == EditorInfo.IME_ACTION_DONE) {
+                hideKeyboard(v);
+                return true;
+            }
+            return false;
+        });
+        binding.etAccountLast4.setOnEditorActionListener((v, actionId, event) -> {
+            if (actionId == EditorInfo.IME_ACTION_DONE) {
+                hideKeyboard(v);
+                return true;
+            }
+            return false;
         });
 
-        binding.etOpeningBalanceEdit.addTextChangedListener(new TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
-            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
-            @Override
-            public void afterTextChanged(Editable s) {
-                hideError();
-                updateBalancePreview();
+        binding.btnToggleQuickAdjust.setOnClickListener(v -> {
+            quickAdjustExpanded = !quickAdjustExpanded;
+            applyExpandableSections();
+            if (quickAdjustExpanded) {
+                binding.etQuickAdjustDelta.requestFocus();
+                scrollViewIntoSight(binding.accountEditorScroll, binding.layoutQuickAdjust);
             }
         });
 
         binding.btnToggleAccountMore.setOnClickListener(v -> {
             moreExpanded = !moreExpanded;
             applyExpandableSections();
+            if (moreExpanded) {
+                scrollViewIntoSight(binding.accountEditorScroll, binding.layoutAccountMore);
+            }
         });
 
         binding.btnToggleOpeningEdit.setOnClickListener(v -> {
             openingExpanded = !openingExpanded;
             applyExpandableSections();
             updateBalancePreview();
+            if (openingExpanded) {
+                scrollViewIntoSight(binding.accountEditorScroll, binding.layoutOpeningEditSection);
+            }
         });
 
-        binding.btnAccountCancel.setOnClickListener(v -> dismissAllowingStateLoss());
+        binding.btnAccountCancel.setOnClickListener(v -> {
+            hideKeyboard(getView());
+            dismissAllowingStateLoss();
+        });
         binding.btnAccountSave.setOnClickListener(v -> performSave());
 
         binding.btnAccountHistory.setOnClickListener(v -> {
             if (liveAccount == null || host == null) return;
             String acctId = liveAccount.getId();
+            hideKeyboard(getView());
             dismissAllowingStateLoss();
             host.navigateToLedger(
                     new LedgerJumpRequest(
@@ -262,6 +293,142 @@ public final class AccountEditorBottomSheet extends BaseNagareBottomSheet {
                 bindLiveAccount(found);
             }
         });
+
+        if (editingAccountId != null) {
+            host.getBridge().observeNonOpeningTransactionCountForAccount(editingAccountId)
+                    .observe(getViewLifecycleOwner(), count -> {
+                        nonOpeningTxnCount = count != null ? count : 0;
+                        applyExpandableSections();
+                        updateBalancePreview();
+                    });
+        }
+    }
+
+    @Override
+    public void onViewStateRestored(@Nullable Bundle savedInstanceState) {
+        suppressNameWatch = true;
+        suppressBalanceWatch = true;
+        suppressOpeningWatch = true;
+        suppressQuickAdjustWatch = true;
+        super.onViewStateRestored(savedInstanceState);
+        suppressNameWatch = false;
+        suppressBalanceWatch = false;
+        suppressOpeningWatch = false;
+        suppressQuickAdjustWatch = false;
+        attachFieldWatchers();
+    }
+
+    private void attachFieldWatchers() {
+        if (binding == null) return;
+        binding.etAccountName.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override
+            public void afterTextChanged(Editable s) {
+                if (!suppressNameWatch) {
+                    userEditedName = s != null && s.toString().trim().length() > 0;
+                }
+                hideError();
+            }
+        });
+
+        binding.etAccountBalance.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override
+            public void afterTextChanged(Editable s) {
+                if (!suppressBalanceWatch) {
+                    userEditedBalance = true;
+                    // Mutual exclusion: editing current balance clears opening-edit & quick-adjust inputs
+                    if (binding.etOpeningBalanceEdit.getText() != null
+                            && binding.etOpeningBalanceEdit.getText().length() > 0) {
+                        suppressOpeningWatch = true;
+                        binding.etOpeningBalanceEdit.setText("");
+                        suppressOpeningWatch = false;
+                    }
+                    if (binding.etQuickAdjustDelta.getText() != null
+                            && binding.etQuickAdjustDelta.getText().length() > 0) {
+                        suppressQuickAdjustWatch = true;
+                        binding.etQuickAdjustDelta.setText("");
+                        suppressQuickAdjustWatch = false;
+                    }
+                }
+                hideError();
+                updateBalancePreview();
+            }
+        });
+
+        binding.etQuickAdjustDelta.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override
+            public void afterTextChanged(Editable s) {
+                if (!suppressQuickAdjustWatch) {
+                    applyQuickAdjustDeltaToBalance();
+                }
+            }
+        });
+
+        binding.etOpeningBalanceEdit.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override
+            public void afterTextChanged(Editable s) {
+                if (!suppressOpeningWatch && liveAccount != null && s != null && !s.toString().trim().isEmpty()) {
+                    // Reset primary balance input so user never hits mutual-exclusion error
+                    suppressBalanceWatch = true;
+                    binding.etAccountBalance.setText(
+                            liveAccount.getBalancePaisa() == 0L ? "" : NagareUiUtils.formatPlainDecimal(liveAccount.getBalancePaisa())
+                    );
+                    suppressBalanceWatch = false;
+                    userEditedBalance = false;
+                    if (binding.etQuickAdjustDelta.getText() != null
+                            && binding.etQuickAdjustDelta.getText().length() > 0) {
+                        suppressQuickAdjustWatch = true;
+                        binding.etQuickAdjustDelta.setText("");
+                        suppressQuickAdjustWatch = false;
+                    }
+                }
+                hideError();
+                updateBalancePreview();
+            }
+        });
+    }
+
+    private void applyQuickAdjustDeltaToBalance() {
+        if (binding == null || liveAccount == null) return;
+        String deltaStr = binding.etQuickAdjustDelta.getText() != null
+                ? binding.etQuickAdjustDelta.getText().toString().trim()
+                : "";
+        hideError();
+        if (deltaStr.isEmpty()) {
+            suppressBalanceWatch = true;
+            binding.etAccountBalance.setText(
+                    liveAccount.getBalancePaisa() == 0L ? "" : NagareUiUtils.formatPlainDecimal(liveAccount.getBalancePaisa())
+            );
+            suppressBalanceWatch = false;
+            userEditedBalance = false;
+            updateBalancePreview();
+            return;
+        }
+        try {
+            long absDelta = Math.abs(Money.Companion.parseUserInput(deltaStr, "PKR").getAmountPaisa());
+            long signedDelta = quickAdjustAdd ? absDelta : -absDelta;
+            long target = liveAccount.getBalancePaisa() + signedDelta;
+            suppressBalanceWatch = true;
+            binding.etAccountBalance.setText(NagareUiUtils.formatPlainDecimal(target));
+            suppressBalanceWatch = false;
+            userEditedBalance = true;
+            if (binding.etOpeningBalanceEdit.getText() != null
+                    && binding.etOpeningBalanceEdit.getText().length() > 0) {
+                suppressOpeningWatch = true;
+                binding.etOpeningBalanceEdit.setText("");
+                suppressOpeningWatch = false;
+            }
+            updateBalancePreview();
+        } catch (Throwable t) {
+            binding.tvBalancePreview.setText("Enter an amount like 500 or 250.50");
+        }
     }
 
     private void bindLiveAccount(@NonNull AccountWithBalanceRow acct) {
@@ -275,6 +442,8 @@ public final class AccountEditorBottomSheet extends BaseNagareBottomSheet {
             userEditedName = true;
             userEditedBalance = false;
 
+            binding.tvAccountEditorTitle.setText("Edit " + acct.getName());
+
             suppressNameWatch = true;
             binding.etAccountName.setText(acct.getName());
             suppressNameWatch = false;
@@ -283,7 +452,10 @@ public final class AccountEditorBottomSheet extends BaseNagareBottomSheet {
                 binding.etCustomProvider.setText(acct.getProviderLabel());
             }
             suppressBalanceWatch = true;
-            binding.etAccountBalance.setText(NagareUiUtils.formatPlainDecimal(acct.getBalancePaisa()));
+            // Leave empty when balance is 0 so tapping & typing "5000" never creates "05000"
+            binding.etAccountBalance.setText(
+                    acct.getBalancePaisa() == 0L ? "" : NagareUiUtils.formatPlainDecimal(acct.getBalancePaisa())
+            );
             suppressBalanceWatch = false;
             if (acct.getMaskedIdentifier() != null) {
                 binding.etAccountLast4.setText(acct.getMaskedIdentifier());
@@ -293,7 +465,9 @@ public final class AccountEditorBottomSheet extends BaseNagareBottomSheet {
             applyExpandableSections();
         } else if (!userEditedBalance) {
             suppressBalanceWatch = true;
-            binding.etAccountBalance.setText(NagareUiUtils.formatPlainDecimal(acct.getBalancePaisa()));
+            binding.etAccountBalance.setText(
+                    acct.getBalancePaisa() == 0L ? "" : NagareUiUtils.formatPlainDecimal(acct.getBalancePaisa())
+            );
             suppressBalanceWatch = false;
         }
         updateBalancePreview();
@@ -311,7 +485,14 @@ public final class AccountEditorBottomSheet extends BaseNagareBottomSheet {
             binding.cardSmsDrift.setVisibility(View.VISIBLE);
             binding.btnUseSmsBalance.setOnClickListener(v -> {
                 if (binding.etOpeningBalanceEdit.getText() != null) {
+                    suppressOpeningWatch = true;
                     binding.etOpeningBalanceEdit.setText("");
+                    suppressOpeningWatch = false;
+                }
+                if (binding.etQuickAdjustDelta.getText() != null) {
+                    suppressQuickAdjustWatch = true;
+                    binding.etQuickAdjustDelta.setText("");
+                    suppressQuickAdjustWatch = false;
                 }
                 openingExpanded = false;
                 applyExpandableSections();
@@ -376,6 +557,7 @@ public final class AccountEditorBottomSheet extends BaseNagareBottomSheet {
                     }
                 }
                 applyExpandableSections();
+                updateBalancePreview();
                 hideError();
             });
             binding.chipGroupAccountKind.addView(chip);
@@ -394,22 +576,99 @@ public final class AccountEditorBottomSheet extends BaseNagareBottomSheet {
     }
 
     private void applyExpandableSections() {
+        if (binding == null) return;
+        boolean isEdit = editingAccountId != null;
+        boolean hasEntries = isEdit && nonOpeningTxnCount > 0;
         boolean isOther = "OTHER".equals(selectedPresetKey);
+        boolean isCash = "CASH".equals(selectedPresetKey);
+
         binding.tilCustomProvider.setVisibility(isOther ? View.VISIBLE : View.GONE);
+
+        // Show subtle Quick +/- adjuster only in Edit mode once the account has activity (or non-zero balance)
+        boolean showQuickAdjust = isEdit && (hasEntries || (liveAccount != null && liveAccount.getBalancePaisa() != 0L));
+        boolean showQuickAdjustContent = showQuickAdjust && quickAdjustExpanded;
+        binding.btnToggleQuickAdjust.setVisibility(showQuickAdjust ? View.VISIBLE : View.GONE);
+        binding.layoutQuickAdjust.setVisibility(showQuickAdjustContent ? View.VISIBLE : View.GONE);
+        binding.btnToggleQuickAdjust.setText(showQuickAdjustContent ? "Hide quick +/− ▴" : "Off by an amount? Quick +/− ▾");
 
         binding.layoutAccountMore.setVisibility(moreExpanded ? View.VISIBLE : View.GONE);
         binding.btnToggleAccountMore.setText(moreExpanded ? "More options ▴" : "More options ▾");
 
-        binding.layoutOpeningEditSection.setVisibility(openingExpanded ? View.VISIBLE : View.GONE);
-        binding.btnToggleOpeningEdit.setText(openingExpanded ? "Change starting balance ▴" : "Change starting balance ▾");
+        // Hide Last 4 digits for Cash unless it already has a saved value
+        boolean hasSavedLast4 = liveAccount != null
+                && liveAccount.getMaskedIdentifier() != null
+                && !liveAccount.getMaskedIdentifier().trim().isEmpty();
+        binding.tilAccountLast4.setVisibility((!isCash || hasSavedLast4) ? View.VISIBLE : View.GONE);
+
+        // Show "Fix where it began" inside More options only when non-opening entries already exist
+        boolean showOpeningContent = hasEntries && openingExpanded;
+        binding.btnToggleOpeningEdit.setVisibility(hasEntries ? View.VISIBLE : View.GONE);
+        binding.layoutOpeningEditSection.setVisibility(showOpeningContent ? View.VISIBLE : View.GONE);
+        binding.btnToggleOpeningEdit.setText(showOpeningContent ? "Fix where it began ▴" : "Fix where it began ▾");
+
+        if (hasEntries && liveAccount != null && host != null) {
+            long uiOpening = AccountKind.CARD.name().equals(liveAccount.getKind())
+                    ? -liveAccount.getOpeningBalancePaisa()
+                    : liveAccount.getOpeningBalancePaisa();
+            String fmt = MoneyFormatter.INSTANCE.format(
+                    uiOpening, false, true, host.currentPrefs().getGroupingStyle(), "PKR"
+            );
+            binding.tvCurrentOpeningHint.setText(
+                    "Started with " + fmt + ". Only change this if your original starting balance was entered wrong."
+            );
+        }
     }
 
     private void updateBalancePreview() {
         if (binding == null || host == null) return;
-        String raw = binding.etAccountBalance.getText() != null ? binding.etAccountBalance.getText().toString().trim() : "";
         boolean isEdit = editingAccountId != null;
+        AccountKind activeKind = currentPreset().kind;
+        if (isEdit && liveAccount != null && selectedPresetKey.equals(initialPresetKey)) {
+            try {
+                activeKind = AccountKind.valueOf(liveAccount.getKind());
+            } catch (IllegalArgumentException ignored) {
+                activeKind = currentPreset().kind;
+            }
+        }
+
+        // If user is editing "Fix where it began", preview that change clearly
+        boolean openingEditActive = nonOpeningTxnCount > 0 && openingExpanded;
+        String openingEditRaw = openingEditActive && binding.etOpeningBalanceEdit.getText() != null
+                ? binding.etOpeningBalanceEdit.getText().toString().trim()
+                : "";
+        if (isEdit && liveAccount != null && !openingEditRaw.isEmpty()) {
+            try {
+                long parsedUiOpening = Money.Companion.parseUserInput(openingEditRaw, "PKR").getAmountPaisa();
+                long currentUiOpening = AccountKind.CARD.name().equals(liveAccount.getKind())
+                        ? -liveAccount.getOpeningBalancePaisa()
+                        : liveAccount.getOpeningBalancePaisa();
+                long projectedBalance = liveAccount.getBalancePaisa() + (parsedUiOpening - currentUiOpening);
+                String openFmt = MoneyFormatter.INSTANCE.format(
+                        parsedUiOpening, false, true, host.currentPrefs().getGroupingStyle(), "PKR"
+                );
+                String projFmt = MoneyFormatter.INSTANCE.format(
+                        projectedBalance, false, true, host.currentPrefs().getGroupingStyle(), "PKR"
+                );
+                binding.tvBalancePreview.setText("Starting balance → " + openFmt + " · Balance now becomes " + projFmt);
+                return;
+            } catch (Throwable t) {
+                binding.tvBalancePreview.setText("Enter an amount like 250 or 0.47");
+                return;
+            }
+        }
+
+        String raw = binding.etAccountBalance.getText() != null ? binding.etAccountBalance.getText().toString().trim() : "";
         if (raw.isEmpty()) {
-            binding.tvBalancePreview.setText(isEdit ? "Leave blank to keep current balance" : "Starting balance: Rs. 0");
+            if (isEdit && liveAccount != null) {
+                String curFmt = MoneyFormatter.INSTANCE.format(
+                        liveAccount.getBalancePaisa(), false, true, host.currentPrefs().getGroupingStyle(), "PKR"
+                );
+                binding.tvBalancePreview.setText("Current: " + curFmt + " · Leave empty to keep it as is");
+            } else if (activeKind == AccountKind.CARD) {
+                binding.tvBalancePreview.setText("For credit cards, enter a minus amount for what you owe (e.g. -5000)");
+            } else {
+                binding.tvBalancePreview.setText("You'll start with Rs. 0");
+            }
             return;
         }
         try {
@@ -420,15 +679,18 @@ public final class AccountEditorBottomSheet extends BaseNagareBottomSheet {
             if (isEdit && liveAccount != null) {
                 long diff = paisa - liveAccount.getBalancePaisa();
                 if (diff == 0L) {
-                    binding.tvBalancePreview.setText("Matches current balance (" + formatted + ")");
+                    binding.tvBalancePreview.setText("No change (" + formatted + ")");
                 } else {
+                    String fromFmt = MoneyFormatter.INSTANCE.format(
+                            liveAccount.getBalancePaisa(), false, true, host.currentPrefs().getGroupingStyle(), "PKR"
+                    );
                     String diffFmt = MoneyFormatter.INSTANCE.format(
                             diff, true, true, host.currentPrefs().getGroupingStyle(), "PKR"
                     );
-                    binding.tvBalancePreview.setText("Will record a " + diffFmt + " balance fix to reach " + formatted);
+                    binding.tvBalancePreview.setText("Balance will change from " + fromFmt + " to " + formatted + " (" + diffFmt + ")");
                 }
             } else {
-                binding.tvBalancePreview.setText("Starting balance: " + formatted);
+                binding.tvBalancePreview.setText("You'll start with " + formatted);
             }
         } catch (Throwable t) {
             binding.tvBalancePreview.setText("Enter an amount like 250 or 0.47");
@@ -453,6 +715,8 @@ public final class AccountEditorBottomSheet extends BaseNagareBottomSheet {
         if (name.isEmpty()) {
             if (providerLabel != null) {
                 name = providerLabel;
+            } else if (editingAccountId == null && !"OTHER".equals(preset.key)) {
+                name = preset.label;
             } else {
                 showError("Enter an account name (for example, NayaPay or Cash).");
                 binding.etAccountName.requestFocus();
@@ -476,7 +740,7 @@ public final class AccountEditorBottomSheet extends BaseNagareBottomSheet {
                 try {
                     openingPaisa = Money.Companion.parseUserInput(balRaw, "PKR").getAmountPaisa();
                 } catch (Throwable t) {
-                    showError("Enter a valid starting balance like 250 or 0.47.");
+                    showError("That doesn't look like an amount. Try 250 or 0.47.");
                     binding.etAccountBalance.requestFocus();
                     return;
                 }
@@ -485,6 +749,7 @@ public final class AccountEditorBottomSheet extends BaseNagareBottomSheet {
             long repoOpeningPaisa = (preset.kind == AccountKind.CARD) ? -openingPaisa : openingPaisa;
             isSaving = true;
             binding.btnAccountSave.setEnabled(false);
+            binding.btnAccountSave.setText("Saving…");
             final String finalName = name;
             host.getBridge().createAccountFull(
                     finalName,
@@ -497,13 +762,13 @@ public final class AccountEditorBottomSheet extends BaseNagareBottomSheet {
                     id -> {
                         isSaving = false;
                         if (!isAdded() || host == null) return;
-                        host.showMessage("Added " + finalName);
-                        dismissAllowingStateLoss();
+                        dismissWithMessage("Added " + finalName);
                     },
                     err -> {
                         isSaving = false;
                         if (!isAdded() || binding == null) return;
                         binding.btnAccountSave.setEnabled(true);
+                        binding.btnAccountSave.setText("Add account");
                         showError(err);
                     }
             );
@@ -524,14 +789,30 @@ public final class AccountEditorBottomSheet extends BaseNagareBottomSheet {
             Long targetCurrentPaisa = null;
             Long newOpeningPaisa = null;
 
-            String openingEditRaw = openingExpanded && binding.etOpeningBalanceEdit.getText() != null
+            boolean quickAdjustActive = quickAdjustExpanded
+                    && (nonOpeningTxnCount > 0 || liveAccount.getBalancePaisa() != 0L);
+            String quickDeltaRaw = quickAdjustActive && binding.etQuickAdjustDelta.getText() != null
+                    ? binding.etQuickAdjustDelta.getText().toString().trim()
+                    : "";
+            if (!quickDeltaRaw.isEmpty()) {
+                try {
+                    Money.Companion.parseUserInput(quickDeltaRaw, "PKR");
+                } catch (Throwable t) {
+                    showError("That doesn't look like an adjustment amount. Try 500 or 250.50.");
+                    binding.etQuickAdjustDelta.requestFocus();
+                    return;
+                }
+            }
+
+            boolean openingEditActive = nonOpeningTxnCount > 0 && openingExpanded;
+            String openingEditRaw = openingEditActive && binding.etOpeningBalanceEdit.getText() != null
                     ? binding.etOpeningBalanceEdit.getText().toString().trim()
                     : "";
             if (!openingEditRaw.isEmpty()) {
                 try {
                     newOpeningPaisa = Money.Companion.parseUserInput(openingEditRaw, "PKR").getAmountPaisa();
                 } catch (Throwable t) {
-                    showError("Enter a valid starting balance like 250 or 0.47.");
+                    showError("That doesn't look like an amount. Try 250 or 0.47.");
                     binding.etOpeningBalanceEdit.requestFocus();
                     return;
                 }
@@ -540,24 +821,30 @@ public final class AccountEditorBottomSheet extends BaseNagareBottomSheet {
                 try {
                     long parsed = Money.Companion.parseUserInput(balRaw, "PKR").getAmountPaisa();
                     if (parsed != liveAccount.getBalancePaisa()) {
+                        // Repository atomically routes 0-txn accounts to editOpeningBalance
+                        // and accounts with entries to reconcileAccountBalance inside db.withTransaction.
                         targetCurrentPaisa = parsed;
                     }
                 } catch (Throwable t) {
-                    showError("Enter a valid balance like 250 or 0.47.");
+                    showError("That doesn't look like an amount. Try 250 or 0.47.");
                     binding.etAccountBalance.requestFocus();
                     return;
                 }
             }
             if (newOpeningPaisa != null && targetCurrentPaisa != null) {
-                showError("Update either current balance or starting balance, not both.");
+                showError("Please change just one balance field at a time.");
                 return;
             }
-            Long repoNewOpening = (newOpeningPaisa != null && resolvedKind == AccountKind.CARD)
-                    ? -newOpeningPaisa
-                    : newOpeningPaisa;
+
+            // Explicit null check — NEVER use ternary with primitive negation on a boxed Long!
+            Long repoNewOpening = newOpeningPaisa;
+            if (repoNewOpening != null && resolvedKind == AccountKind.CARD) {
+                repoNewOpening = -repoNewOpening;
+            }
 
             isSaving = true;
             binding.btnAccountSave.setEnabled(false);
+            binding.btnAccountSave.setText("Saving…");
             final String finalName = name;
             host.getBridge().updateAccountFull(
                     liveAccount.getId(),
@@ -572,13 +859,13 @@ public final class AccountEditorBottomSheet extends BaseNagareBottomSheet {
                     u -> {
                         isSaving = false;
                         if (!isAdded() || host == null) return;
-                        host.showMessage("Saved " + finalName);
-                        dismissAllowingStateLoss();
+                        dismissWithMessage("Saved " + finalName);
                     },
                     err -> {
                         isSaving = false;
                         if (!isAdded() || binding == null) return;
                         binding.btnAccountSave.setEnabled(true);
+                        binding.btnAccountSave.setText("Save");
                         showError(err);
                     }
             );
@@ -586,18 +873,28 @@ public final class AccountEditorBottomSheet extends BaseNagareBottomSheet {
     }
 
     private void confirmArchiveOrRestore() {
-        if (liveAccount == null || host == null) return;
+        if (isSaving || liveAccount == null || host == null) return;
         AccountWithBalanceRow acct = liveAccount;
         if (acct.isArchived()) {
+            isSaving = true;
+            binding.btnAccountSave.setEnabled(false);
+            binding.btnAccountArchive.setEnabled(false);
             host.getBridge().setAccountArchived(
                     acct.getId(),
                     false,
                     u -> {
+                        isSaving = false;
                         if (!isAdded() || host == null) return;
-                        host.showMessage("Restored " + acct.getName());
-                        dismissAllowingStateLoss();
+                        dismissWithMessage("Restored " + acct.getName());
                     },
-                    this::showError
+                    err -> {
+                        isSaving = false;
+                        if (binding != null) {
+                            binding.btnAccountSave.setEnabled(true);
+                            binding.btnAccountArchive.setEnabled(true);
+                        }
+                        showError(err);
+                    }
             );
             return;
         }
@@ -614,21 +911,37 @@ public final class AccountEditorBottomSheet extends BaseNagareBottomSheet {
                 .setTitle("Hide " + acct.getName() + "?")
                 .setMessage(msg)
                 .setNegativeButton("Cancel", null)
-                .setPositiveButton("Hide account", (d, w) -> host.getBridge().setAccountArchived(
-                        acct.getId(),
-                        true,
-                        u -> {
-                            if (!isAdded() || host == null) return;
-                            final String id = acct.getId();
-                            final String label = acct.getName();
-                            dismissAllowingStateLoss();
-                            host.showUndoMessage(
-                                    "Hid " + label,
-                                    () -> host.getBridge().setAccountArchived(id, false, r -> {}, host::showMessage)
-                            );
-                        },
-                        this::showError
-                ))
+                .setPositiveButton("Hide account", (d, w) -> {
+                    if (isSaving || host == null) return;
+                    isSaving = true;
+                    if (binding != null) {
+                        binding.btnAccountSave.setEnabled(false);
+                        binding.btnAccountArchive.setEnabled(false);
+                    }
+                    host.getBridge().setAccountArchived(
+                            acct.getId(),
+                            true,
+                            u -> {
+                                isSaving = false;
+                                if (!isAdded() || host == null) return;
+                                final String id = acct.getId();
+                                final String label = acct.getName();
+                                final NagareHost h = host;
+                                dismissWithUndoMessage(
+                                        "Hid " + label,
+                                        () -> h.getBridge().setAccountArchived(id, false, r -> {}, h::showMessage)
+                                );
+                            },
+                            err -> {
+                                isSaving = false;
+                                if (binding != null) {
+                                    binding.btnAccountSave.setEnabled(true);
+                                    binding.btnAccountArchive.setEnabled(true);
+                                }
+                                showError(err);
+                            }
+                    );
+                })
                 .show();
     }
 
@@ -636,6 +949,7 @@ public final class AccountEditorBottomSheet extends BaseNagareBottomSheet {
         if (binding == null) return;
         binding.tvAccountError.setText(msg);
         binding.tvAccountError.setVisibility(View.VISIBLE);
+        scrollViewIntoSight(binding.accountEditorScroll, binding.tvAccountError);
     }
 
     private void hideError() {

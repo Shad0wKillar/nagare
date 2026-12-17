@@ -70,7 +70,7 @@ public final class BillDetailBottomSheet extends BaseNagareBottomSheet {
             dismissAllowingStateLoss();
             return;
         }
-        applySheetBottomInsets(binding.billDetailContent, 24, null);
+        configureSheetKeyboard(null, null);
 
         binding.btnBillDetailEdit.setOnClickListener(v -> {
             if (isNavigatingAway || host == null || billId == null) return;

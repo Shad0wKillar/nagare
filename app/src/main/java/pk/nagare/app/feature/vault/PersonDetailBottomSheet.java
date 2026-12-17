@@ -3,13 +3,16 @@ package pk.nagare.app.feature.vault;
 import android.content.Context;
 import android.graphics.Color;
 import android.os.Bundle;
+import android.text.Editable;
 import android.text.InputType;
+import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 
 import androidx.annotation.NonNull;
@@ -98,7 +101,15 @@ public final class PersonDetailBottomSheet extends BaseNagareBottomSheet {
             dismissAllowingStateLoss();
             return;
         }
-        applySheetBottomInsets(binding.personDetailContent, 24, null);
+        configureSheetKeyboard(binding.personDetailScroll, null);
+        binding.etNewPersonNote.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override
+            public void afterTextChanged(Editable s) {
+                if (binding != null) binding.tilNewPersonNote.setError(null);
+            }
+        });
 
         binding.btnEditPerson.setOnClickListener(v -> showEditPersonDialog());
         binding.btnPersonLendBorrow.setOnClickListener(v -> {
@@ -458,9 +469,12 @@ public final class PersonDetailBottomSheet extends BaseNagareBottomSheet {
         if (binding == null || host == null || personId == null) return;
         String body = binding.etNewPersonNote.getText() != null ? binding.etNewPersonNote.getText().toString().trim() : "";
         if (body.isEmpty()) {
-            showSheetMessage("Write a note first.");
+            binding.tilNewPersonNote.setError("Write a note first.");
+            binding.etNewPersonNote.requestFocus();
+            scrollViewIntoSight(binding.personDetailScroll, binding.tilNewPersonNote);
             return;
         }
+        binding.tilNewPersonNote.setError(null);
         binding.btnAddPersonNote.setEnabled(false);
         host.getBridge().addPersonNote(
                 personId,
@@ -627,9 +641,12 @@ public final class PersonDetailBottomSheet extends BaseNagareBottomSheet {
         if (personEntity.getNotes() != null) etInfo.setText(personEntity.getNotes());
         form.addView(etInfo);
 
+        ScrollView scroll = new ScrollView(ctx);
+        scroll.addView(form);
+
         AlertDialog dialog = new MaterialAlertDialogBuilder(ctx)
                 .setTitle("Edit person")
-                .setView(form)
+                .setView(scroll)
                 .setNegativeButton("Cancel", null)
                 .setPositiveButton("Save", null)
                 .setOnDismissListener(d -> activeDialog = null)

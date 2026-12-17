@@ -7,6 +7,7 @@ import androidx.lifecycle.LiveData;
 import java.util.List;
 
 import pk.nagare.app.bridge.NagareBridge;
+import pk.nagare.app.bridge.OnboardingUiState;
 import pk.nagare.app.data.UserPreferences;
 import pk.nagare.core.database.dao.AccountWithBalanceRow;
 import pk.nagare.core.database.dao.PersonBalanceRow;
@@ -27,6 +28,7 @@ public interface NagareHost {
     @NonNull LiveData<List<PersonEntity>> getPeopleLive();
     @NonNull LiveData<List<PersonBalanceRow>> getPeopleBalancesLive();
     @NonNull LiveData<Integer> getNeedsNoteCountLive();
+    @NonNull LiveData<OnboardingUiState> getOnboardingStateLive();
 
     @NonNull UserPreferences currentPrefs();
     boolean isPrivacyMasked();
@@ -36,6 +38,7 @@ public interface NagareHost {
     void openTransactionDetail(@NonNull TransactionSummaryRow txn);
     void openTransactionDetailById(@NonNull String transactionId);
     void openAccountEditor(@Nullable AccountWithBalanceRow account);
+    void openWelcomeSetup();
     void openPersonDetail(@NonNull String personId);
     void openRecordIouPayment(@NonNull String personId, @Nullable String targetOriginId);
     void openBillEditor(@Nullable String billId);

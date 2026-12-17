@@ -90,6 +90,8 @@ public final class HomeFragment extends Fragment {
         binding.rvHomeRecent.setAdapter(recentAdapter);
 
         binding.btnManageAccounts.setOnClickListener(v -> host.navigateToVault(false));
+        binding.btnHomeStartSetup.setOnClickListener(v -> host.openWelcomeSetup());
+        binding.btnHomeDismissSetup.setOnClickListener(v -> host.getBridge().markOnboardingCompleted());
         if (BuildConfig.AUTO_CAPTURE_ENABLED) {
             binding.cardNeedsNoteBanner.setOnClickListener(v -> host.openCaptureHub());
         } else {
@@ -130,6 +132,11 @@ public final class HomeFragment extends Fragment {
             List<AccountWithBalanceRow> safe = accounts != null ? accounts : Collections.emptyList();
             accountsAdapter.submit(safe, host.currentPrefs(), host.isPrivacyMasked());
             binding.tvActiveAccountsBadge.setText(safe.size() + (safe.size() == 1 ? " account" : " accounts"));
+        });
+
+        host.getOnboardingStateLive().observe(getViewLifecycleOwner(), state -> {
+            boolean show = state != null && state.getReady() && state.getShowHomePromptCard();
+            binding.cardFirstTimeSetup.setVisibility(show ? View.VISIBLE : View.GONE);
         });
 
         if (BuildConfig.AUTO_CAPTURE_ENABLED) {

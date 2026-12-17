@@ -123,9 +123,13 @@ public final class CaptureHubActivity extends AppCompatActivity {
         setContentView(binding.getRoot());
 
         ViewCompat.setOnApplyWindowInsetsListener(binding.captureRoot, (v, insets) -> {
-            Insets sys = insets.getInsets(WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.ime());
-            v.setPadding(0, sys.top, 0, sys.bottom);
-            return insets;
+            Insets sys = insets.getInsets(
+                    WindowInsetsCompat.Type.systemBars()
+                            | WindowInsetsCompat.Type.displayCutout()
+                            | WindowInsetsCompat.Type.ime()
+            );
+            v.setPadding(sys.left, sys.top, sys.right, sys.bottom);
+            return WindowInsetsCompat.CONSUMED;
         });
 
         bridge = ((NagareApplication) getApplication()).getAppContainer().getBridge();

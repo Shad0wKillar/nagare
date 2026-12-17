@@ -87,6 +87,7 @@ public final class QuickAddBottomSheet extends BaseNagareBottomSheet {
 
     private boolean isSaving = false;
     private boolean suppressPersonTextWatch = false;
+    private boolean wasImeVisible = false;
     private String activeCommandId = NagareBridge.nextUlid();
 
     private List<AccountWithBalanceRow> accounts = Collections.emptyList();
@@ -157,7 +158,7 @@ public final class QuickAddBottomSheet extends BaseNagareBottomSheet {
             return;
         }
 
-        applySheetBottomInsets(binding.quickAddBottomDock, 14, this::handleImeVisibilityChanged);
+        configureSheetKeyboard(binding.quickAddScroll, this::handleImeVisibilityChanged);
 
         // Re-attach date picker listeners across rotation
         attachExistingDatePickers();
@@ -229,12 +230,16 @@ public final class QuickAddBottomSheet extends BaseNagareBottomSheet {
             updateModeVisibility();
             if (feeVisible) {
                 NagareUiUtils.showKeyboard(binding.etQuickFee);
+                scrollViewIntoSight(binding.quickAddScroll, binding.tilQuickFee);
             }
         });
 
         binding.btnQuickMoreOptions.setOnClickListener(v -> {
             moreOptionsExpanded = !moreOptionsExpanded;
             updateModeVisibility();
+            if (moreOptionsExpanded) {
+                scrollViewIntoSight(binding.quickAddScroll, binding.layoutIouMoreOptions);
+            }
         });
 
         binding.switchNonCashExpense.setOnCheckedChangeListener((btn, checked) -> {
@@ -283,6 +288,7 @@ public final class QuickAddBottomSheet extends BaseNagareBottomSheet {
 
     private void handleImeVisibilityChanged(boolean imeVisible) {
         if (binding == null) return;
+        binding.toggleEntryType.setVisibility(imeVisible ? View.GONE : View.VISIBLE);
         binding.gridKeypad.setVisibility(imeVisible ? View.GONE : View.VISIBLE);
         binding.imeActionBar.setVisibility(imeVisible ? View.VISIBLE : View.GONE);
 
@@ -293,10 +299,11 @@ public final class QuickAddBottomSheet extends BaseNagareBottomSheet {
         binding.cardAmountHero.setStrokeColor(strokeColor);
         binding.tvAmountTapHint.setText(imeVisible ? "Tap amount to edit" : "Amount");
 
-        // If Gboard was dismissed via system Back button, clear lingering text focus
-        if (!imeVisible) {
+        // Only clear text focus when transitioning from keyboard visible -> hidden
+        if (wasImeVisible && !imeVisible) {
             clearTextFieldFocus();
         }
+        wasImeVisible = imeVisible;
     }
 
     private void returnToKeypad() {
@@ -675,8 +682,7 @@ public final class QuickAddBottomSheet extends BaseNagareBottomSheet {
         NagareBridge.ResultCallback<String> onSaved = id -> {
             isSaving = false;
             if (!isAdded() || host == null) return;
-            host.showMessage("Saved " + MoneyFormatter.INSTANCE.format(amountPaisa, false, false, host.currentPrefs().getGroupingStyle(), "PKR"));
-            dismissAllowingStateLoss();
+            dismissWithMessage("Saved " + MoneyFormatter.INSTANCE.format(amountPaisa, false, false, host.currentPrefs().getGroupingStyle(), "PKR"));
         };
         NagareBridge.ErrorCallback onErr = msg -> {
             isSaving = false;
@@ -749,9 +755,7 @@ public final class QuickAddBottomSheet extends BaseNagareBottomSheet {
         if (binding == null) return;
         binding.tvQuickError.setText(msg);
         binding.tvQuickError.setVisibility(View.VISIBLE);
-        binding.quickAddScroll.post(() -> {
-            if (binding != null) binding.quickAddScroll.fullScroll(View.FOCUS_DOWN);
-        });
+        scrollViewIntoSight(binding.quickAddScroll, binding.tvQuickError);
     }
 
     private void hideError() {

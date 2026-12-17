@@ -428,6 +428,50 @@ interface TransactionDao {
     @Query("DELETE FROM iou_allocations WHERE settlementTransactionId = :settlementId")
     suspend fun deleteIouAllocationsForSettlement(settlementId: String)
 
+    @Query(
+        """
+        SELECT (
+            EXISTS(SELECT 1 FROM transactions WHERE isSandbox = 0)
+            OR EXISTS(SELECT 1 FROM people)
+            OR EXISTS(SELECT 1 FROM bills)
+        )
+        """,
+    )
+    fun observeHasAnyLedgerActivity(): Flow<Boolean>
+
+    @Query(
+        """
+        SELECT (
+            EXISTS(SELECT 1 FROM transactions WHERE isSandbox = 0)
+            OR EXISTS(SELECT 1 FROM people)
+            OR EXISTS(SELECT 1 FROM bills)
+        )
+        """,
+    )
+    suspend fun hasAnyLedgerActivity(): Boolean
+
+    @Query(
+        """
+        SELECT COUNT(*) FROM transactions
+        WHERE (accountId = :accountId OR counterAccountId = :accountId)
+          AND entryKind != 'OPENING'
+          AND deletedAtEpochMs IS NULL
+          AND isSandbox = 0
+        """,
+    )
+    fun observeNonOpeningTransactionCountForAccount(accountId: String): Flow<Int>
+
+    @Query(
+        """
+        SELECT COUNT(*) FROM transactions
+        WHERE (accountId = :accountId OR counterAccountId = :accountId)
+          AND entryKind != 'OPENING'
+          AND deletedAtEpochMs IS NULL
+          AND isSandbox = 0
+        """,
+    )
+    suspend fun countNonOpeningTransactionsForAccount(accountId: String): Int
+
     @Query("SELECT * FROM iou_allocations WHERE settlementTransactionId = :settlementId")
     suspend fun findIouAllocationsForSettlement(settlementId: String): List<IouAllocationEntity>
 

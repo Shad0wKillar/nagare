@@ -99,6 +99,18 @@ private data class OutboxTransactionSnapshot(
 /**
  * Single atomic command & query boundary for Nagare's double-entry ledger.
  */
+data class InitialAccountSetupItem(
+    val existingAccountId: String?,
+    val name: String,
+    val kind: AccountKind,
+    val providerLabel: String? = null,
+    val institutionCode: String? = null,
+    val colorToken: String = "cyan",
+    val iconToken: String = "wallet",
+    val uiBalancePaisa: Long = 0L,
+    val archive: Boolean = false,
+)
+
 class NagareLedgerRepository(
     private val db: NagareDatabase,
     private val clock: Clock = SystemClock,
@@ -423,6 +435,132 @@ class NagareLedgerRepository(
                 revision = account.revision + 1L,
             ),
         )
+    }
+
+    /**
+     * Atomically updates an account's metadata AND optionally updates its starting balance
+     * or records a current-balance adjustment inside a single Room transaction.
+     */
+    suspend fun updateAccountWithBalance(
+        accountId: String,
+        name: String,
+        kind: AccountKind,
+        providerLabel: String?,
+        institutionCode: String?,
+        maskedIdentifier: String?,
+        colorToken: String,
+        targetCurrentBalancePaisa: Long?,
+        newOpeningBalancePaisa: Long?,
+    ) = db.withTransaction {
+        updateAccount(
+            accountId = accountId,
+            name = name,
+            kind = kind,
+            providerLabel = providerLabel,
+            updateProviderLabel = true,
+            institutionCode = institutionCode,
+            updateInstitutionCode = true,
+            maskedIdentifier = maskedIdentifier,
+            colorToken = colorToken,
+        )
+        if (newOpeningBalancePaisa != null) {
+            editOpeningBalance(accountId, newOpeningBalancePaisa)
+        } else if (targetCurrentBalancePaisa != null) {
+            // Decide opening-vs-reconcile atomically inside the same DB transaction so
+            // concurrent SMS/background entries never cause an opening edit to mis-set balance.
+            val nonOpeningCount = db.transactionDao().countNonOpeningTransactionsForAccount(accountId)
+            if (nonOpeningCount == 0) {
+                val repoOpening = if (kind == AccountKind.CARD) {
+                    -targetCurrentBalancePaisa
+                } else {
+                    targetCurrentBalancePaisa
+                }
+                editOpeningBalance(accountId, repoOpening)
+            } else {
+                reconcileAccountBalance(accountId, targetCurrentBalancePaisa, note = "Balance adjusted")
+            }
+        }
+    }
+
+    fun observeHasAnyLedgerActivity(): Flow<Boolean> =
+        db.transactionDao().observeHasAnyLedgerActivity()
+
+    fun observeNonOpeningTransactionCountForAccount(accountId: String): Flow<Int> =
+        db.transactionDao().observeNonOpeningTransactionCountForAccount(accountId)
+
+    /**
+     * Atomically applies first-time wallet & starting-balance setup in a single DB transaction.
+     * Re-checks ledger activity inside the transaction so retries or late background captures
+     * can never duplicate optional accounts or overwrite existing financial history.
+     */
+    suspend fun applyInitialSetup(items: List<InitialAccountSetupItem>) = db.withTransaction {
+        require(items.isNotEmpty()) { "Add at least one account" }
+        val nonArchived = items.filter { !it.archive }
+        require(nonArchived.isNotEmpty()) { "Keep at least one active account" }
+        nonArchived.forEach { item ->
+            require(item.name.isNotBlank()) { "Account name cannot be blank" }
+        }
+        // Idempotency / safety guard: if ledger activity already exists, never overwrite or duplicate.
+        if (db.transactionDao().hasAnyLedgerActivity()) {
+            return@withTransaction
+        }
+
+        val now = clock.nowEpochMs()
+        ensureSystemLedgerIds(now)
+        var nextSort = db.accountDao().countAllNotDeleted()
+
+        for (item in items) {
+            val trimmedName = item.name.trim()
+            if (item.existingAccountId != null) {
+                val account = db.accountDao().findById(item.existingAccountId) ?: continue
+                if (item.archive) {
+                    editOpeningBalance(account.id, 0L, asOfEpochMs = now)
+                    db.accountDao().update(
+                        account.copy(
+                            isArchived = true,
+                            updatedAtEpochMs = now,
+                            revision = account.revision + 1L,
+                        ),
+                    )
+                } else {
+                    if (trimmedName != account.name) {
+                        updateAccount(accountId = account.id, name = trimmedName)
+                    }
+                    val resolvedKind = runCatching { AccountKind.valueOf(account.kind) }
+                        .getOrDefault(AccountKind.OTHER)
+                    val repoOpening = if (resolvedKind == AccountKind.CARD) {
+                        -item.uiBalancePaisa
+                    } else {
+                        item.uiBalancePaisa
+                    }
+                    editOpeningBalance(account.id, repoOpening, asOfEpochMs = now)
+                }
+            } else if (!item.archive) {
+                val repoOpening = if (item.kind == AccountKind.CARD) {
+                    -item.uiBalancePaisa
+                } else {
+                    item.uiBalancePaisa
+                }
+                val resolvedInstitution = item.institutionCode?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: when (item.kind) {
+                        AccountKind.JAZZCASH -> "JAZZCASH"
+                        AccountKind.EASYPAISA -> "EASYPAISA"
+                        else -> null
+                    }
+                createAccountInternal(
+                    name = trimmedName,
+                    kind = item.kind,
+                    openingBalancePaisa = repoOpening,
+                    providerLabel = item.providerLabel,
+                    institutionCode = resolvedInstitution,
+                    maskedIdentifier = null,
+                    colorToken = item.colorToken,
+                    iconToken = item.iconToken,
+                    sortOrder = nextSort++,
+                    now = now,
+                )
+            }
+        }
     }
 
     /**
